@@ -56,6 +56,7 @@ export enum InternalMessageType {
     SignCIS3Message = 'I_SignCIS3Message',
     MemoryStore = 'I_MemoryStore',
     SwitchAccount = 'I_SwitchAccount',
+    AgentWallet = 'I_AgentWallet',
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

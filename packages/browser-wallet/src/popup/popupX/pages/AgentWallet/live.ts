@@ -5,6 +5,8 @@ import {
     AccountTransactionType,
     CcdAmount,
     ConcordiumGRPCClient,
+    convertEnergyToMicroCcd,
+    getEnergyCost,
     isRejectTransaction,
     TransactionHash,
     TransactionStatusEnum,
@@ -12,7 +14,13 @@ import {
 import { Cbor, CborAccountAddress, TokenAmount, TokenId, TokenOperationType } from '@concordium/web-sdk/plt';
 
 export type LiveCaps = { decimals: number; per: string; daily: string; total: string; count: number };
-export type LiveRules = { assets: Record<string, LiveCaps>; recipients: string[] | null; expires: number };
+export type LiveRules = {
+    assets: Record<string, LiveCaps>;
+    recipients: string[] | null;
+    expires: number;
+    /** The wallet may pay within the limits without a click. Older grants do not have it. */
+    automatic?: boolean;
+};
 export type LiveGrant = {
     name: string;
     payer: string;
@@ -31,6 +39,7 @@ export type LiveOrder = {
     asset: string;
     decimals: number;
     amount: string;
+    fee?: string;
     status: 'pending' | 'approved' | 'submitted' | 'finalized' | 'failed' | 'declined' | 'cancelled' | 'expired';
     created: number;
     expires: number;
@@ -67,28 +76,69 @@ const terms = ({ paused, ...grant }: LiveGrant) =>
 export const isApproved = (reported: LiveGrant, approved?: LiveGrant) =>
     Boolean(approved) && terms(reported) === terms(approved as LiveGrant);
 
-async function native(op: string, args: Record<string, unknown>, auth?: string) {
-    const reply = await chrome.runtime.sendNativeMessage(host, { op, args, auth }).catch(() => undefined);
-    if (!reply?.result)
-        throw new Error(String(reply?.error || 'The agent is not reachable on this computer.').replace(/_/g, ' '));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Reply = { result?: any; error?: string };
+export type Transport = (message: { op: string; args: Record<string, unknown>; auth?: string }) => Promise<Reply>;
+/** Starts the companion for one message. */
+const once: Transport = (message) => chrome.runtime.sendNativeMessage(host, message);
+export const openPort = () => chrome.runtime.connectNative(host);
+
+/**
+ * - `companion`: the companion refused, or did not answer when there is no code.
+ * - `unapproved`: the owner has to approve again before anything can be paid.
+ * - `refused`: this payment can never succeed as it is, so asking again does not help. The code tells the agent why.
+ */
+export class AgentError extends Error {
+    constructor(public kind: 'companion' | 'unapproved' | 'refused', message: string, public code?: string) {
+        super(message);
+    }
+}
+const refusal = (message: string, code: 'over_limit' | 'insufficient_funds' | 'unknown_recipient') =>
+    new AgentError('refused', message, code);
+async function native(op: string, args: Record<string, unknown>, auth?: string, transport = once) {
+    const reply = await transport({ op, args, auth }).catch(() => undefined);
+    if (!reply?.result) {
+        const code = reply?.error;
+        throw new AgentError(
+            'companion',
+            code?.replace(/_/g, ' ') ?? 'The agent is not reachable on this computer.',
+            code
+        );
+    }
     return reply.result;
 }
 export const findRequest = (): Promise<LiveRequest> => native('hello', {});
 
 /** The control credential stays in the extension. It is never shown or given to the agent. */
-export async function callCompanion(op: string, args: Record<string, unknown> = {}): Promise<LiveState> {
+export async function callCompanion(
+    op: string,
+    args: Record<string, unknown> = {},
+    transport?: Transport
+): Promise<LiveState> {
     const saved = await readConnection();
-    if (!saved && op !== 'pair') throw new Error('Connect your agent first.');
-    const { auth, ...snapshot } = await native(op, args, saved?.auth);
+    if (!saved && op !== 'pair') throw new AgentError('unapproved', 'Connect your agent first.');
+    const { auth, ...snapshot } = await native(op, args, saved?.auth, transport);
     if (op === 'pair') await chrome.storage.local.set({ [connection]: { auth } });
     else if (op === 'revoke') await chrome.storage.local.remove(connection);
     else if (op === 'configure') {
         const { paused, ...grant } = args.profile as LiveGrant;
         await chrome.storage.local.set({ [connection]: { ...saved, grant } });
     } else if (snapshot.grant && !isApproved(snapshot.grant, saved?.grant))
-        throw new Error('The permissions were changed outside this wallet. Approve the connection again.');
+        throw new AgentError(
+            'unapproved',
+            'The permissions were changed outside this wallet. Approve the connection again.'
+        );
     return snapshot;
 }
+
+/** Ask whether anything needs attention. Cheap enough to repeat every second. */
+export async function watchCompanion(transport: Transport): Promise<{ epoch: number; paused: boolean; open: boolean }> {
+    return native('watch', {}, (await readConnection())?.auth, transport);
+}
+
+/** One payment at a time across the wallet window and the background, so neither can sign what the other handles. */
+export const exclusive = <T>(task: () => Promise<T>): Promise<T> =>
+    navigator.locks.request('agentWalletPayment', task) as Promise<T>;
 
 export function parseRecipients(text: string) {
     const list = text
@@ -135,6 +185,11 @@ export function paymentTransaction(order: LiveOrder): {
 export const tokenBalance = (info: AccountInfo, asset: string) =>
     info.accountTokens.find(({ id }) => id.toString() === asset)?.state.balance;
 
+export async function networkFee(client: ConcordiumGRPCClient, order: LiveOrder) {
+    const { type, payload } = paymentTransaction(order);
+    return convertEnergyToMicroCcd(getEnergyCost(type, payload), await client.getBlockChainParameters());
+}
+
 /** Checks that the wallet makes itself, right before it signs. Do not rely on the companion for these. */
 export async function preflight(
     client: ConcordiumGRPCClient,
@@ -150,7 +205,7 @@ export async function preflight(
     if (order.asset === 'CCD' && order.decimals !== 6) throw new Error('Unexpected token precision.');
     const caps = Object.entries(rules.assets).find(([asset]) => asset === order.asset)?.[1];
     if (!caps || caps.decimals !== order.decimals || BigInt(order.amount) > BigInt(caps.per))
-        throw new Error('This payment is above the limit you approved.');
+        throw refusal('This payment is above the limit you approved.', 'over_limit');
     if (rules.expires && rules.expires <= Date.now()) throw new Error('The access you approved has ended.');
     const sender = AccountAddress.fromBase58(payer);
     const recipient = AccountAddress.fromBase58(order.payTo);
@@ -159,23 +214,114 @@ export async function preflight(
         rules.recipients &&
         !rules.recipients.some((r) => AccountAddress.isAlias(AccountAddress.fromBase58(r), recipient))
     )
-        throw new Error('You have not allowed this recipient.');
+        throw refusal('You have not allowed this recipient.', 'unknown_recipient');
     const { genesisBlock } = await client.getConsensusStatus();
     if (genesisBlock.toString() !== genesisHash) throw new Error('The node is on another network.');
     try {
         await client.getAccountInfo(recipient);
-    } catch {
-        throw new Error('The recipient account could not be found on this network.');
+    } catch (e) {
+        if ((e as { code?: string }).code !== 'NOT_FOUND')
+            throw new Error('The recipient account could not be checked. Try again in a moment.');
+        throw refusal('The recipient account could not be found on this network.', 'unknown_recipient');
     }
     const account = await client.getAccountInfo(sender);
     const ccd = fee.microCcdAmount + (order.asset === 'CCD' ? BigInt(order.amount) : BigInt(0));
     if (account.accountAvailableBalance.microCcdAmount < ccd)
-        throw new Error('Insufficient CCD for the payment and the network fee.');
+        throw refusal('Insufficient CCD for the payment and the network fee.', 'insufficient_funds');
     if (order.asset === 'CCD') return;
     const balance = tokenBalance(account, order.asset);
-    if (!balance || balance.decimals !== order.decimals) throw new Error('The payer does not hold this token.');
-    if (balance.value < BigInt(order.amount)) throw new Error('Insufficient token balance.');
+    if (!balance || balance.decimals !== order.decimals)
+        throw refusal('The payer does not hold this token.', 'insufficient_funds');
+    if (balance.value < BigInt(order.amount)) throw refusal('Insufficient token balance.', 'insufficient_funds');
 }
+
+const ledger = 'agentWalletAutomaticV1';
+type Spent = {
+    id: string;
+    order: string;
+    asset: string;
+    amount: string;
+    fee: string;
+    day: string;
+    /** Set right before the transaction is broadcast. */
+    hash?: string;
+    expiry?: number;
+};
+type Ledger = Record<string, Spent[]>;
+const editLedger = <T>(edit: (books: Ledger) => T): Promise<T> =>
+    navigator.locks.request('agentWalletLedger', async () => {
+        const books: Ledger = (await chrome.storage.local.get(ledger))[ledger] ?? {};
+        const result = edit(books);
+        await chrome.storage.local.set({ [ledger]: books });
+        return result;
+    }) as Promise<T>;
+const sum = (list: Spent[], pick: (s: Spent) => string) => list.reduce((n, s) => n + BigInt(pick(s)), BigInt(0));
+
+/**
+ * Nobody looks at an automatic payment before it is signed. So the wallet keeps its own record of what it paid that way
+ * and enforces the limits itself, even if another program rewrites the journal of the companion.
+ */
+export const reserve = (order: LiveOrder, fee: CcdAmount.Type, { rules, network, payer }: LiveGrant) =>
+    editLedger((books) => {
+        const key = `${network}:${payer}`;
+        const paid = books[key] ?? [];
+        if (paid.some((s) => s.id === order.id || s.order === order.order))
+            throw refusal('This order was already paid automatically.', 'over_limit');
+        const entry: Spent = {
+            id: order.id,
+            order: order.order,
+            asset: order.asset,
+            amount: order.amount,
+            fee: fee.microCcdAmount.toString(),
+            day: new Date().toISOString().slice(0, 10),
+        };
+        const all = [...paid, entry];
+        const today = all.filter((s) => s.day === entry.day);
+        [order.asset, 'CCD'].forEach((asset) => {
+            const caps = rules.assets[asset];
+            const used = (list: Spent[]) =>
+                sum(list, (s) => (s.asset === asset ? s.amount : '0')) +
+                (asset === 'CCD' ? sum(list, (s) => s.fee) : BigInt(0));
+            if (!caps || used(today) > BigInt(caps.daily) || used(all) > BigInt(caps.total))
+                throw refusal('This payment and its network fee are above the limit you approved.', 'over_limit');
+        });
+        if (today.filter((s) => s.asset === order.asset).length > rules.assets[order.asset].count)
+            throw refusal('The number of payments for today is used up.', 'over_limit');
+        Object.assign(books, { [key]: all });
+    });
+/** Remember what is about to be broadcast, so nothing but this transaction can settle the entry. */
+export const markSent = (id: string, hash: string, expiry: number) =>
+    editLedger((books) => {
+        const entry = Object.values(books)
+            .flat()
+            .find((s) => s.id === id);
+        if (!entry || entry.hash) throw new Error('This payment has no reservation.');
+        Object.assign(entry, { hash, expiry });
+    });
+/** The companion did not accept the reservation and nothing was signed. The request can be tried again. */
+export const forget = (id: string) =>
+    editLedger((books) =>
+        Object.entries(books).forEach(([key, list]) =>
+            Object.assign(books, { [key]: list.filter((s) => s.id !== id || s.hash) })
+        )
+    );
+/**
+ * No amount moved. The entry stays, so the same order is never signed again. The hash and the expiry come from the
+ * companion, so they must be the ones that this wallet recorded itself.
+ */
+const giveBack = ({ id, hash, expiry }: LiveOrder, keepFee: boolean) =>
+    editLedger((books) =>
+        Object.values(books)
+            .flat()
+            .filter((s) => s.id === id && s.hash === hash && s.expiry === expiry)
+            .forEach((s) => Object.assign(s, { amount: '0' }, keepFee ? {} : { fee: '0' }))
+    );
+
+/** Messages between the wallet window and the background, which holds the key while it pays automatically. */
+export type AutomaticRequest =
+    | { action: 'verify' | 'start'; passcode: string }
+    | { action: 'status' | 'stop'; passcode?: undefined };
+export type AutomaticState = { active: boolean; ended?: string; error?: string };
 
 export type Outcome = { outcome: 'finalized' | 'rejected'; block: string } | { outcome: 'not_included'; block: null };
 // Public endpoints balance requests over several nodes. Wait well past the expiry so that a
@@ -215,6 +361,21 @@ export async function readOutcome(
     return second === 'absent' ? { outcome: 'not_included', block: null } : second;
 }
 
+/** Report the final result of a sent payment, if the chain has one. */
+export async function settle(client: ConcordiumGRPCClient, order: LiveOrder, transport?: Transport) {
+    const result = await readOutcome(client, order);
+    if (!result) return undefined;
+    const next = await callCompanion('settle', { id: order.id, ...result }, transport);
+    if (result.outcome !== 'finalized') await giveBack(order, result.outcome === 'rejected');
+    return next;
+}
+/** Give up a payment that was approved but never signed. */
+export async function release(order: LiveOrder, transport?: Transport) {
+    const next = await callCompanion('release', { id: order.id }, transport);
+    await giveBack({ ...order, hash: undefined, expiry: undefined }, false);
+    return next;
+}
+
 const site = 'https://agent-os-protocol.com/concordium-agent-wallet';
 /** Everything an agent needs to install the companion. The checksum pins the exact file built with this wallet. */
 export const agentInstructions = (
@@ -234,7 +395,7 @@ export const agentInstructions = (
 6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
 7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node <installed file> call TOOL JSON
 
-Rules from now on: payments are real. Propose one only when I ask, and I approve each one in my wallet. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.`;
+Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.`;
 
 export async function liveInstructions() {
     const file = await (await fetch(chrome.runtime.getURL('agent-companion.cjs'))).arrayBuffer();

@@ -1,6 +1,6 @@
 # Agent Wallet companion
 
-The companion connects an AI agent on your computer to the Concordium Browser Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, and the wallet signs it. There are two separate programs:
+The companion connects an AI agent on your computer to the Concordium Browser Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, or let the wallet pay automatically within limits you set. Only the wallet signs. There are two separate programs:
 
 -   `live.cjs` makes **real payments** in CCD and protocol-level tokens on Mainnet or Testnet. It is available in every build.
 -   `local.cjs` is an offline simulation for reviewers, in development builds on Testnet only. See [Local Agent Wallet review](#local-agent-wallet-review).
@@ -14,9 +14,21 @@ The owner does two things: paste one message into the agent and approve the conn
 1.  Load the wallet in Chrome, create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment.
 2.  Select the robot icon, then **Copy instructions**, and paste them into an agent that can run commands on this computer.
 3.  The agent downloads `agent-companion.cjs`, compares its checksum with the one in the instructions and runs `setup`. It needs Node 22.16 or newer and nothing else.
-4.  Open the wallet again, check the account and the limits, and select **Approve connection**.
+4.  Open the wallet again, check the account and the limits, and select **Approve connection**. To let the agent pay without a click, select **Change limits** first. See [Automatic payments](#automatic-payments).
 
 The wallet computes the checksum from the copy of the companion in its own package, so the instructions always match the build. The download address is set in `live.ts` and must serve the file that `package.cjs` writes.
+
+### Automatic payments
+
+By default every payment needs a click. Under **Change limits** or **Edit limits**, set **When the agent wants to pay** to **Pay automatically within the limits**. The wallet then asks for the passcode and pays each request that fits.
+
+-   It needs a separate account for the agent, a list of allowed recipients and an end date within 31 days.
+-   The network fee counts towards the daily and lifetime CCD limits in both modes. It is about 7.4 CCD for a CCD transfer, so allow for it.
+-   The wallet window can be closed. The background of the extension keeps the key of the agent account in memory, and nothing else. The badge **AUTO** on the wallet icon shows that it is on.
+-   A pause, a revoked or edited permission, a network change, the end date or a browser restart stops it. Turning it on again needs the passcode. Until then requests wait for a click.
+-   A request that does not fit is declined with a reason: `over_limit`, `insufficient_funds` or `unknown_recipient`.
+-   The wallet keeps its own record of automatic payments and enforces the limits itself. A changed companion or journal cannot raise them.
+-   Payments go out one at a time. The next one normally waits until the previous one is final.
 
 ### Commands
 
@@ -43,7 +55,7 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 ### How it protects funds
 
 -   Keys never leave the wallet. The companion has no key, no signing code and no network access.
--   Every live payment needs a click in the wallet. There is no unattended mode for real funds.
+-   A payment needs a click in the wallet, or your earlier approval of automatic payments with the passcode.
 -   The wallet builds the transaction from the order on screen. The agent cannot supply a payload, a memo or a contract call.
 -   The amount is reserved before signing and the transaction hash is stored before it is broadcast. After a lost connection the wallet reads the result from the chain and never sends again.
 -   Only finalized chain data marks a payment as paid. A reservation is returned only when the chain rejected the transaction, or when finalized time is past its expiry and it is absent.
@@ -52,11 +64,12 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 
 ### Limits of this version
 
--   The wallet must be open to approve. A proposal expires after ten minutes.
+-   The wallet must be open to approve by hand, and Chrome must be running for automatic payments. A proposal expires after ten minutes.
+-   While automatic payments are on, the key of the agent account is in the memory of the browser. Keep only what the agent may spend in that account.
 -   The merchant origin is a claim made by the agent. The wallet shows it but cannot verify it. Check the recipient address.
 -   Payments are plain transfers. This version does not settle x402 invoices with a merchant.
 -   It does not register an agent in the CIS-8004 registry or bind a payer to it.
--   Daily and lifetime limits are counted by the companion for your operating system user. They do not protect against malware running as that user. Your approval in the wallet does.
+-   Daily and lifetime limits are counted by the companion for your operating system user. For automatic payments the wallet counts them too. Neither protects against malware that can read the memory or the profile of your browser.
 
 Run `node live-verify.cjs` to check the companion.
 

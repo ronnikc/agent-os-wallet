@@ -33,7 +33,8 @@ const tools = [
     {
         name: 'propose_payment',
         description:
-            'Ask the wallet owner to approve a REAL payment. Nothing is sent until the owner approves it in the wallet. ' +
+            'Ask the wallet for a REAL payment. The owner approves it in the wallet. If the owner turned on automatic ' +
+            'payments, the wallet pays within the limits without asking, so propose only what the owner wants to buy. ' +
             'Amount in atomic units, so 1 CCD is "1000000". Reuse the same order ID when retrying the same purchase.',
         inputSchema: {
             type: 'object',
@@ -52,14 +53,15 @@ const tools = [
         'payment_status',
         'Read an order. Only "finalized" means paid. "submitted" is not final. Never pay again while an order is pending, approved or submitted.'
     ),
-    byId('cancel_proposal', 'Withdraw a proposal that the owner has not approved yet.'),
+    byId('cancel_proposal', 'Withdraw a proposal that has not been approved or paid yet.'),
 ];
 const hints = {
     not_paired:
         'Ask the owner to open the Concordium wallet in the browser, select the robot icon and approve the connection. Then try again.',
     inactive: 'The owner paused the agent. It can be resumed in the wallet.',
     expired: 'Access or this request has expired. The owner can renew access in the wallet with Edit limits.',
-    over_limit: 'This is above a limit set by the owner. Do not split the payment. The owner can edit the limits.',
+    over_limit:
+        'This is above a limit set by the owner. Network fees count too. Do not split the payment. The owner can edit the limits.',
     recipient_blocked: 'The owner has not allowed this recipient.',
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
 };
@@ -216,10 +218,10 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Concordium agent wallet companion',
-        server: { name: server, version: '0.2.0' },
+        server: { name: server, version: '0.3.0' },
         instructions:
-            'Real payments. The owner approves each one in the Concordium wallet. Never ask for a seed phrase, passcode or private key.',
-        banner: 'LIVE payments. Every payment needs your approval in the wallet.',
+            'Real payments. The owner approves each one in the Concordium wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
+        banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',
         host: launcher,
         tools,
         service,

@@ -9,7 +9,7 @@ The Concordium Browser Wallet with the Agent Wallet, packaged as a separate test
 3. Open `chrome://extensions` and turn on **Developer mode** at the top right.
 4. Select **Load unpacked** and choose the `extension` folder. The card must say **Concordium Agent Wallet (test build)**.
 5. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
-6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay.
+6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay by hand. Fees count towards the daily and lifetime limits.
 
 ## Connect your agent
 
@@ -21,9 +21,15 @@ The agent must be able to run commands on your computer. In Claude Desktop use t
 
 Ask the agent for a payment, for example "Pay 1 CCD to MY_OTHER_ADDRESS". The request appears in the wallet and you select **Pay** or **Decline**.
 
+## Let it pay by itself
+
+This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients and confirm with your wallet passcode.
+
+The wallet then pays every request that fits, also when its window is closed. The icon shows **AUTO**. Everything else is declined. After a pause or a restart of Chrome, open the wallet and select **Turn on automatic payments**. Nobody checks these payments before they are sent, so keep only what the agent may spend in its account.
+
 ## Update
 
-Chrome does not update an unpacked extension. Replace the contents of the same folder, select the reload arrow on the extension card, then copy and paste the instructions again.
+Chrome does not update an unpacked extension. Replace the contents of the same folder and select the reload arrow on the extension card. A restart of Chrome is not enough. Then copy and paste the instructions again. Your accounts stay.
 
 ## Stop and remove
 

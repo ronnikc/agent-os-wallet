@@ -58,8 +58,8 @@ async function main() {
         return r;
     };
     const status = async (id) => (await agent('payment_status', { id })).status;
-    const pay = async (id, extra = {}) => {
-        await wallet('claim', { id });
+    const pay = async (id, extra = {}, fee = '0') => {
+        await wallet('claim', { id, fee });
         return wallet('signed', { id, hash: tx, expiry: time + 600000, ...extra });
     };
     const spent = async (a = 'CCD') => (await wallet('status')).books[a].spent;
@@ -116,9 +116,9 @@ async function main() {
 
     // Reserve, record the hash, then settle only from a chain result.
     await assert.rejects(wallet('signed', { id: first.id, hash: tx, expiry: time + 1 }), /already_handled/);
-    await wallet('claim', { id: first.id });
+    await wallet('claim', { id: first.id, fee: '0' });
     assert.equal(await spent(), '2000000');
-    await assert.rejects(wallet('claim', { id: first.id }), /already_handled/);
+    await assert.rejects(wallet('claim', { id: first.id, fee: '0' }), /already_handled/);
     await assert.rejects(agent('cancel_proposal', { id: first.id }), /already_handled/);
     await assert.rejects(wallet('settle', { id: first.id, outcome: 'finalized', block }), /already_handled/);
     await wallet('signed', { id: first.id, hash: tx, expiry: time + 600000 });
@@ -136,7 +136,7 @@ async function main() {
     await wallet('settle', { id: second.id, outcome: 'rejected', block });
     assert.equal(await spent(), '2000000');
     const third = await agent('propose_payment', { ...order, order: 'three' });
-    await wallet('claim', { id: third.id });
+    await wallet('claim', { id: third.id, fee: '0' });
     await wallet('release', { id: third.id });
     assert.equal(await status(third.id), 'failed');
     await assert.rejects(wallet('signed', { id: third.id, hash: tx, expiry: time + 1 }), /already_handled/);
@@ -144,7 +144,7 @@ async function main() {
 
     // A pause between approval and signing must stop the broadcast.
     const fourth = await agent('propose_payment', { ...order, order: 'four' });
-    await wallet('claim', { id: fourth.id });
+    await wallet('claim', { id: fourth.id, fee: '0' });
     await wallet('lock');
     await assert.rejects(wallet('signed', { id: fourth.id, hash: tx, expiry: time + 1 }), /already_handled/);
     await wallet('release', { id: fourth.id });
@@ -181,7 +181,7 @@ async function main() {
     assert.equal(await status(eighth.id), 'declined');
     const ninth = await agent('propose_payment', { ...order, order: 'nine' });
     time += 600001;
-    await assert.rejects(wallet('claim', { id: ninth.id }), /already_handled/);
+    await assert.rejects(wallet('claim', { id: ninth.id, fee: '0' }), /already_handled/);
     assert.equal(await status(ninth.id), 'expired');
     const tenth = await agent('propose_payment', { ...order, order: 'ten', amount: '3000000' });
     await pay(tenth.id);
@@ -202,7 +202,7 @@ async function main() {
     await wallet('status');
     const last = await agent('propose_payment', { ...order, order: 'disk', amount: '1' });
     broken = true;
-    await assert.rejects(wallet('claim', { id: last.id }), /storage_failure/);
+    await assert.rejects(wallet('claim', { id: last.id, fee: '0' }), /storage_failure/);
     broken = false;
     await assert.rejects(wallet('status'), /storage_failure/);
     app = open();
@@ -212,6 +212,72 @@ async function main() {
     assert.equal((await hello()).requested, null);
     await assert.rejects(agent('get_budget'), /not_paired/);
     assert.equal((await hello()).requested, 'Claude');
+
+    // Automatic payments need named recipients and an end date within a month.
+    disk = null;
+    app = open();
+    await agent('connect', { app: 'Claude' });
+    await pair();
+    const day = 86400000;
+    const allow = (change) => ({ ...profile, rules: { ...profile.rules, automatic: true, ...change } });
+    for (const change of [
+        { expires: 0 },
+        { expires: time + 32 * day },
+        { expires: time + day, recipients: null },
+        { expires: time + day, automatic: 'yes' },
+    ])
+        await assert.rejects(wallet('configure', { profile: allow(change) }), /invalid_(automatic|policy)/);
+    await wallet('configure', { profile: allow({ expires: time + 7 * day }) });
+    const mode = async () => (await agent('get_budget')).approval;
+    const watch = () => app.dispatch({ role: 'wallet', op: 'watch', auth, args: {} });
+    assert.match(await mode(), /are off now/);
+    await assert.rejects(agent('watch'));
+    await assert.rejects(app.dispatch({ role: 'wallet', op: 'watch', auth: 'x', args: {} }), /unpaired/);
+    const written = disk;
+    assert.deepEqual(await watch(), { epoch, paused: false, open: false });
+    assert.equal(disk, written, 'watching must not write to disk');
+    assert.match(await mode(), /without asking/);
+    time += 6000;
+    assert.match(await mode(), /are off now/);
+
+    // The network fee counts, survives a rejected transaction and is returned when nothing was sent.
+    const buy = (name, change = {}) => agent('propose_payment', { ...order, order: name, ...change });
+    const today = async () => (await wallet('status')).books.CCD.today;
+    const a1 = await buy('a1');
+    assert.equal((await watch()).open, true);
+    await assert.rejects(wallet('claim', { id: a1.id, fee: '3000001' }), /over_limit/);
+    await assert.rejects(wallet('claim', { id: a1.id }), /invalid_input/);
+    await assert.rejects(wallet('claim', { id: a1.id, fee: '-1' }), /invalid_units/);
+    await assert.rejects(wallet('decline', { id: a1.id, reason: 'other' }), /invalid_reason/);
+    await pay(a1.id, {}, '500000');
+    assert.equal(await today(), '2500000');
+    assert.equal((await agent('payment_status', { id: a1.id })).networkFee, '500000');
+    await wallet('settle', { id: a1.id, outcome: 'rejected', block });
+    assert.deepEqual([await today(), await spent()], ['500000', '500000']);
+    const a2 = await buy('a2');
+    await pay(a2.id, {}, '500000');
+    await wallet('settle', { id: a2.id, outcome: 'not_included', block: null });
+    assert.deepEqual([await today(), await spent()], ['500000', '500000']);
+    const a3 = await buy('a3', { asset: 'EURX', amount: '125' });
+    await pay(a3.id, {}, '700000');
+    assert.deepEqual([await today(), await spent('EURX')], ['1200000', '125']);
+    // The day changes before the chain rules it out. Today must not go below zero.
+    time += day;
+    await wallet('settle', { id: a3.id, outcome: 'not_included', block: null });
+    assert.deepEqual([await today(), await spent(), await spent('EURX')], ['0', '500000', '0']);
+    const a4 = await buy('a4');
+    await wallet('decline', { id: a4.id, reason: 'insufficient_funds' });
+    const refused = await agent('payment_status', { id: a4.id });
+    assert.deepEqual([refused.status, refused.reason], ['declined', 'insufficient_funds']);
+    // Without a CCD limit there is nothing to pay automatic fees from.
+    const { EURX } = profile.rules.assets;
+    await wallet('configure', { profile: allow({ expires: time + day, assets: { EURX } }) });
+    const a5 = await buy('a5', { asset: 'EURX', amount: '125' });
+    await assert.rejects(wallet('claim', { id: a5.id, fee: '1' }), /over_limit/);
+    await watch();
+    await wallet('lock');
+    assert.equal((await watch()).paused, true);
+    assert.match(await mode(), /are off now/);
     console.log('live policy ok');
     await processes();
 }
@@ -289,6 +355,16 @@ async function processes() {
         };
         assert.equal(native({ op: 'hello' }).result.requested, 'Cursor');
         assert.equal(native({ op: 'hello' }, 'https://evil.example'), undefined);
+        // A wallet that pays automatically keeps one process and sends it many messages, in any chunks.
+        const open = spawnSync(manifest.path, manifest.allowed_origins, {
+            env: { HOME: home, PATH: '' },
+            input: Buffer.concat([frame({ op: 'hello' }), frame({ op: 'watch' }), frame({ op: 'hello' })]),
+            timeout: 12000,
+        });
+        const replies = [];
+        for (let rest = open.stdout; rest.length; rest = rest.subarray(4 + rest.readUInt32LE()))
+            replies.push(JSON.parse(rest.subarray(4, 4 + rest.readUInt32LE())));
+        assert.deepEqual([replies.length, replies[1].error, replies[2].result.requested], [3, 'unpaired', 'Cursor']);
         const { result } = native({ op: 'pair' });
         const configured = native({
             op: 'configure',

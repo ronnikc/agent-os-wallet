@@ -8,6 +8,7 @@ const networks = Object.freeze({
 });
 const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const reviewTime = 600000;
+const longestAutomatic = 31 * 86400000;
 /** Decode a Concordium address, base58check with version byte 1. Returns the 32 account bytes as hex. */
 function address(value) {
     requireThat(typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{50}$/.test(value), 'invalid_address');
@@ -25,8 +26,16 @@ function address(value) {
 /** The last three bytes of an address select an alias of the same account. */
 const sameAccount = (a, b) => address(a).slice(0, 58) === address(b).slice(0, 58);
 
-function checkRules(rules, now) {
+function checkRules(input, now) {
+    requireThat(input && typeof input === 'object', 'invalid_policy');
+    const { automatic = false, ...rules } = input;
     fields(rules, ['assets', 'recipients', 'expires']);
+    requireThat(typeof automatic === 'boolean', 'invalid_policy');
+    // Nobody looks at an automatic payment first, so it needs named recipients and an end date.
+    requireThat(
+        !automatic || (rules.recipients !== null && rules.expires > now && rules.expires <= now + longestAutomatic),
+        'invalid_automatic'
+    );
     requireThat(Number.isSafeInteger(rules.expires) && (rules.expires === 0 || rules.expires > now), 'invalid_policy');
     requireThat(
         rules.recipients === null ||
@@ -57,7 +66,7 @@ function checkRules(rules, now) {
             'invalid_caps'
         );
     }
-    return structuredClone(rules);
+    return structuredClone(input);
 }
 const empty = () => ({ version: 1, epoch: 0, last: 0, grant: null, orders: {}, accounts: {} });
 /** Stop new work. An order that may already be on chain keeps its state until it is reconciled. */
@@ -92,8 +101,11 @@ function configure(state, input, now) {
     stop(state);
     state.grant = { ...input, rules, paused: false };
 }
-/** Every check that must hold when an order is proposed and again when the owner approves it. */
-function assess(state, o, now) {
+/**
+ * Every check that must hold when an order is proposed and again when the wallet is about to sign it.
+ * The network fee is known only to the wallet. It counts towards the daily and total CCD limits.
+ */
+function assess(state, o, now, fee = 0n) {
     const { grant } = state;
     requireThat(grant && !grant.paused && o.epoch === state.epoch && isOwn(state, o), 'inactive');
     requireThat(now < o.expires && (!grant.rules.expires || now < grant.rules.expires), 'expired');
@@ -110,6 +122,15 @@ function assess(state, o, now) {
             value + units(b.today) <= units(caps.daily) &&
             value + units(b.spent) <= units(caps.total) &&
             b.count < caps.count,
+        'over_limit'
+    );
+    const ccd = Object.hasOwn(grant.rules.assets, 'CCD') && grant.rules.assets.CCD;
+    requireThat(ccd || !fee || !grant.rules.automatic, 'over_limit');
+    if (!ccd || !fee) return;
+    const total = fee + (o.asset === 'CCD' ? value : 0n);
+    const used = book(state, 'CCD', now);
+    requireThat(
+        total + units(used.today) <= units(ccd.daily) && total + units(used.spent) <= units(ccd.total),
         'over_limit'
     );
 }
@@ -151,22 +172,28 @@ function propose(state, args, now) {
     state.orders[o.id] = o;
     return o;
 }
-/** Reserve the full amount before the wallet is allowed to sign. */
-function claim(state, o, now) {
+/** Add to a book, or take back from it. An amount from an earlier day leaves today alone. */
+function move(state, asset, value, date, now) {
+    const b = book(state, asset, now);
+    b.spent = String(units(b.spent) + value);
+    if (b.date === date) b.today = String(units(b.today) + value);
+    return b;
+}
+/** Reserve the full amount and the network fee before the wallet is allowed to sign. */
+function claim(state, o, fee, now) {
     requireThat(o.status === 'pending', 'already_handled');
-    assess(state, o, now);
-    const b = book(state, o.asset, now);
-    b.today = String(units(b.today) + units(o.amount));
-    b.spent = String(units(b.spent) + units(o.amount));
+    assess(state, o, now, units(fee));
+    const b = move(state, o.asset, units(o.amount), day(now), now);
+    move(state, 'CCD', units(fee), day(now), now);
     b.count += 1;
+    o.fee = fee;
     o.day = b.date;
     o.status = 'approved';
 }
-/** Give a reservation back. Only valid when the chain proves that no amount moved. */
+/** Give a reservation back. Only valid when the chain proves that no amount moved. A rejected transaction still costs its fee. */
 function refund(state, o, now, reason) {
-    const b = book(state, o.asset, now);
-    b.spent = String(units(b.spent) - units(o.amount));
-    if (b.date === o.day) b.today = String(units(b.today) - units(o.amount));
+    move(state, o.asset, -units(o.amount), o.day, now);
+    if (reason !== 'rejected') move(state, 'CCD', -units(o.fee ?? '0'), o.day, now);
     o.status = 'failed';
     o.reason = reason;
 }

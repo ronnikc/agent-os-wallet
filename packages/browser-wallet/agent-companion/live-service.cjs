@@ -1,5 +1,5 @@
 // Live companion. It has no key, no signing code and no network access. The wallet window signs
-// one order at a time after the owner approves it, and reports the outcome that it read on chain.
+// one order at a time after the owner approves it, or within the automatic limits, and reports the outcome that it read on chain.
 const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
 const { requireThat, fields, units } = require('./policy.cjs');
 const policy = require('./live-policy.cjs');
@@ -8,6 +8,9 @@ const hash = (value) => createHash('sha256').update(value).digest();
 const holds = (auth, stored) =>
     typeof auth === 'string' && Boolean(stored) && timingSafeEqual(hash(auth), Buffer.from(stored, 'hex'));
 const unresolved = ['pending', 'approved', 'submitted'];
+const refusals = ['over_limit', 'insufficient_funds', 'unknown_recipient'];
+// The wallet looks every second while it pays automatically.
+const watchTime = 6000;
 const forAgent = (o) => ({
     id: o.id,
     order: o.order,
@@ -18,6 +21,7 @@ const forAgent = (o) => ({
     amount: o.amount,
     decimals: o.decimals,
     payTo: o.payTo,
+    ...(o.fee ? { networkFee: o.fee } : {}),
     ...(o.hash ? { transaction: o.hash } : {}),
     ...(o.block ? { block: o.block } : {}),
     ...(o.reason ? { reason: o.reason } : {}),
@@ -25,6 +29,7 @@ const forAgent = (o) => ({
 function service({ load, save, client, now = Date.now }) {
     const state = load() || policy.empty();
     let locked = false;
+    let watched = 0;
     function commit() {
         state.last = Math.max(now(), state.last);
         // Never continue on a partially committed reservation.
@@ -37,10 +42,8 @@ function service({ load, save, client, now = Date.now }) {
     }
     commit();
     function snapshot() {
-        const own = Object.values(state.orders)
-            .filter((o) => policy.isOwn(state, o))
-            .reverse();
-        const open = own.filter((o) => unresolved.includes(o.status));
+        const mine = own().reverse();
+        const open = mine.filter((o) => unresolved.includes(o.status));
         return {
             client,
             epoch: state.epoch,
@@ -50,8 +53,15 @@ function service({ load, save, client, now = Date.now }) {
                       Object.keys(state.grant.rules.assets).map((a) => [a, policy.book(state, a, now())])
                   )
                 : {},
-            orders: [...open, ...own.filter((o) => !unresolved.includes(o.status)).slice(0, 32)],
+            orders: [...open, ...mine.filter((o) => !unresolved.includes(o.status)).slice(0, 32)],
         };
+    }
+    const own = () => Object.values(state.orders).filter((o) => policy.isOwn(state, o));
+    function approval(time) {
+        if (!state.grant.rules.automatic) return 'The owner approves every payment in the wallet.';
+        if (!state.grant.paused && time - watched < watchTime)
+            return 'Automatic. The wallet pays requests within these limits without asking the owner.';
+        return 'Automatic payments are off now. Requests wait until the owner opens the wallet and approves them or turns automatic payments on.';
     }
     function budget() {
         const { grant } = state;
@@ -59,7 +69,8 @@ function service({ load, save, client, now = Date.now }) {
             network: policy.networks[grant.network],
             payer: grant.payer,
             paused: Boolean(grant.paused),
-            approval: 'The owner approves every payment in the wallet.',
+            approval: approval(now()),
+            fees: 'Network fees are paid in CCD and count towards the daily and total CCD limits.',
             recipients: grant.rules.recipients,
             expires: grant.rules.expires || null,
             assets: Object.entries(grant.rules.assets).map(([asset, caps]) => {
@@ -76,7 +87,7 @@ function service({ load, save, client, now = Date.now }) {
             }),
         };
     }
-    function own(args) {
+    function find(args) {
         const o = typeof args.id === 'string' && Object.hasOwn(state.orders, args.id) && state.orders[args.id];
         requireThat(o && policy.isOwn(state, o), 'not_found');
         return o;
@@ -108,7 +119,7 @@ function service({ load, save, client, now = Date.now }) {
             return forAgent(o);
         }
         fields(args, ['id']);
-        const o = own(args);
+        const o = find(args);
         if (op === 'cancel_proposal') {
             requireThat(o.status === 'pending' || o.status === 'cancelled', 'already_handled');
             o.status = 'cancelled';
@@ -129,7 +140,7 @@ function service({ load, save, client, now = Date.now }) {
         // Reporting on an order that may be on chain must work after a pause or a policy edit.
         if (op === 'settle') {
             fields(args, ['id', 'outcome', 'block']);
-            const o = own(args);
+            const o = find(args);
             requireThat(o.status === 'submitted', 'already_handled');
             if (args.outcome === 'finalized') {
                 requireThat(/^[a-f0-9]{64}$/.test(args.block), 'invalid_block');
@@ -143,7 +154,7 @@ function service({ load, save, client, now = Date.now }) {
         }
         if (op === 'release') {
             fields(args, ['id']);
-            const o = own(args);
+            const o = find(args);
             // No hash was recorded, and the wallet records one before it broadcasts.
             requireThat(o.status === 'approved', 'already_handled');
             policy.refund(state, o, time, 'not_signed');
@@ -158,12 +169,12 @@ function service({ load, save, client, now = Date.now }) {
                 policy.configure(state, input.profile, time);
                 break;
             case 'claim':
-                fields(input, ['id']);
-                policy.claim(state, own(input), time);
+                fields(input, ['id', 'fee']);
+                policy.claim(state, find(input), input.fee, time);
                 break;
             case 'signed': {
                 fields(input, ['id', 'hash', 'expiry']);
-                const o = own(input);
+                const o = find(input);
                 requireThat(o.status === 'approved' && !state.grant.paused, 'already_handled');
                 requireThat(
                     /^[a-f0-9]{64}$/.test(input.hash) && Number.isSafeInteger(input.expiry) && input.expiry > time,
@@ -173,10 +184,14 @@ function service({ load, save, client, now = Date.now }) {
                 break;
             }
             case 'decline': {
-                fields(input, ['id']);
-                const o = own(input);
+                // The wallet adds a reason when it refuses a payment on its own.
+                const { reason, ...rest } = input;
+                fields(rest, ['id']);
+                requireThat(reason === undefined || refusals.includes(reason), 'invalid_reason');
+                const o = find(rest);
                 requireThat(o.status === 'pending', 'already_handled');
                 o.status = 'declined';
+                if (reason) o.reason = reason;
                 break;
             }
             case 'revoke':
@@ -208,6 +223,16 @@ function service({ load, save, client, now = Date.now }) {
             return { auth: key, ...snapshot() };
         }
         requireThat(holds(auth, state.authority), 'unpaired');
+        if (op === 'watch') {
+            // Asked every second by a wallet that pays automatically. It writes nothing to disk.
+            fields(args, []);
+            watched = time;
+            return {
+                epoch: state.epoch,
+                paused: !state.grant || Boolean(state.grant.paused),
+                open: Boolean(state.grant) && own().some((o) => unresolved.includes(o.status)),
+            };
+        }
         // Work on a copy. A refused request must not leave a half-applied policy or reservation behind.
         const before = structuredClone(state);
         try {

@@ -52,6 +52,7 @@ import {
     runIfValidWeb3IdProof,
     web3IdAddCredentialFinishHandler,
 } from './web3Id';
+import agentWalletHandler from './agent-wallet';
 import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys } from './memory-store';
 
 const rpcCallNotAllowedMessage = 'RPC Call can only be performed by whitelisted sites';
@@ -234,6 +235,7 @@ bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.OpenP
 
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.MemoryStore), createMemoryStoreHandler);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.SwitchAccount), switchAccount);
+bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentWallet), agentWalletHandler);
 
 const NOT_WHITELISTED = 'Site is not whitelisted';
 

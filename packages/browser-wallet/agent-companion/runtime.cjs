@@ -282,13 +282,15 @@ function runtime({
         let data = Buffer.alloc(0);
         for await (const chunk of process.stdin) {
             data = Buffer.concat([data, chunk]);
-            if (data.length < 4) continue;
-            const size = data.readUInt32LE();
-            requireThat(size <= limit && data.length <= size + 4, 'invalid_frame');
-            if (data.length === size + 4) {
+            // The browser closes the input after one message, or keeps it open for a wallet that pays automatically.
+            while (data.length >= 4 && data.length >= data.readUInt32LE() + 4) {
+                const size = data.readUInt32LE();
+                requireThat(size <= limit, 'invalid_frame');
+                const frame = data.subarray(4, size + 4);
+                data = data.subarray(size + 4);
                 let response;
                 try {
-                    const { op, args, auth } = JSON.parse(data.subarray(4).toString('utf8'));
+                    const { op, args, auth } = JSON.parse(frame.toString('utf8'));
                     response = await call({ role: 'wallet', op, args, auth });
                 } catch {
                     response = { error: 'companion_unavailable' };
@@ -297,8 +299,8 @@ function runtime({
                     prefix = Buffer.alloc(4);
                 prefix.writeUInt32LE(payload.length);
                 process.stdout.write(Buffer.concat([prefix, payload]));
-                return;
             }
+            requireThat(data.length < 4 || data.readUInt32LE() <= limit, 'invalid_frame');
         }
     }
     async function main(mode, arg) {

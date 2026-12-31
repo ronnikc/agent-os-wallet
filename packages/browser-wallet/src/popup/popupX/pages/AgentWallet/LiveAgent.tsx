@@ -4,12 +4,17 @@ import { useAtomValue } from 'jotai';
 import { AccountAddress, AccountInfo, CcdAmount } from '@concordium/web-sdk';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom, networkConfigurationAtom } from '@popup/store/settings';
+import { InternalMessageType } from '@messaging';
+import { popupMessageHandler } from '@popup/shared/message-handler';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
 import { useGetTransactionFee, useTransactionSubmit } from '@popup/shared/utils/transaction-helpers';
 import { mainnet } from '@shared/constants/networkConfiguration';
 import { allowHost, hostReady } from './host';
 import {
+    AutomaticRequest,
+    AutomaticState,
     callCompanion,
+    exclusive,
     LiveCaps,
     findRequest,
     liveInstructions,
@@ -20,7 +25,8 @@ import {
     parseRecipients,
     paymentTransaction,
     preflight,
-    readOutcome,
+    release,
+    settle,
 } from './live';
 import { fromUnits, short, toUnits } from './model';
 import { Amount, Robot, Row } from './parts';
@@ -34,6 +40,7 @@ const views = {
     receipt: 'Payment details',
     activity: 'Activity',
     revoke: 'Revoke access',
+    unlock: 'Automatic payments',
 };
 type View = keyof typeof views;
 const REFRESH_INTERVAL = 4000;
@@ -52,14 +59,27 @@ const reasonText: Record<string, string> = {
     rejected: 'The chain rejected the transaction. The network fee may have been charged.',
     not_included: 'The transaction expired before it reached a block.',
     not_signed: 'The payment was stopped before it was sent.',
+    over_limit: 'The payment and its network fee are above a limit.',
+    insufficient_funds: 'The account does not hold enough for the payment and the network fee.',
+    unknown_recipient: 'The recipient account does not exist on this network or is not allowed.',
 };
 const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.toString(), 6)} CCD`;
 const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${o.asset}`;
+async function automatic(request: AutomaticRequest): Promise<AutomaticState> {
+    const reply: AutomaticState | undefined = await popupMessageHandler.sendInternalMessage(
+        InternalMessageType.AgentWallet,
+        request
+    );
+    // Chrome still runs the background of an earlier version.
+    if (!reply) throw new Error('Open chrome://extensions and select the reload arrow of this wallet. Then try again.');
+    if (reply.error) throw new Error(reply.error);
+    return reply;
+}
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
 type Draft = { per: string; daily: string; total: string; count: string; decimals: number };
 const blank = (decimals: number): Draft => ({ per: '0', daily: '0', total: '0', count: '0', decimals });
-// A small budget to start with. The owner still approves every payment.
+// A small budget to start with. The owner approves every payment unless they choose automatic payments.
 const starter: Draft = { per: '100', daily: '500', total: '2000', count: '10', decimals: 6 };
 const toDraft = (c: LiveCaps): Draft => ({
     per: fromUnits(c.per, c.decimals),
@@ -114,27 +134,29 @@ function Review({ order, payer, grant, send, done, onBusy }: ReviewProps) {
         }
     }
     const approve = () =>
-        guarded(async () => {
-            if (!fee || !key) throw new Error('The payer account is not ready. Try again in a moment.');
-            await preflight(client, network.genesisHash, payer, order, fee, grant);
-            await send('claim', { id: order.id });
-            let recorded = false;
-            try {
-                await submit(transaction.payload, fee, async (hash, expiry) => {
-                    await send('signed', { id: order.id, hash, expiry: expiry.getTime() });
-                    recorded = true;
-                });
-            } catch {
-                if (!recorded) {
-                    // Nothing was broadcast. If the companion did record the hash, the chain decides.
-                    const released = await send('release', { id: order.id }).catch(() => undefined);
-                    done(released);
-                    return;
+        guarded(() =>
+            exclusive(async () => {
+                if (!fee || !key) throw new Error('The payer account is not ready. Try again in a moment.');
+                await preflight(client, network.genesisHash, payer, order, fee, grant);
+                await send('claim', { id: order.id, fee: fee.microCcdAmount.toString() });
+                let recorded = false;
+                try {
+                    await submit(transaction.payload, fee, async (hash, expiry) => {
+                        await send('signed', { id: order.id, hash, expiry: expiry.getTime() });
+                        recorded = true;
+                    });
+                } catch {
+                    if (!recorded) {
+                        // Nothing was broadcast. If the companion did record the hash, the chain decides.
+                        const released = await send('release', { id: order.id }).catch(() => undefined);
+                        done(released);
+                        return;
+                    }
+                    // The node may have accepted it even though the response was lost. Never send again.
                 }
-                // The node may have accepted it even though the response was lost. Never send again.
-            }
-            done(await send('status'));
-        });
+                done(await send('status'));
+            })
+        );
     return (
         <>
             <section className="aw-hero">
@@ -190,6 +212,9 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
     const [anyone, setAnyone] = useState(true);
     const [list, setList] = useState('');
     const [days, setDays] = useState('30');
+    const [auto, setAuto] = useState(false);
+    const [session, setSession] = useState<AutomaticState>({ active: false });
+    const [passcode, setPasscode] = useState('');
     const [rules, setRules] = useState<LiveRules>();
     const [selected, pick] = useState<LiveOrder>();
     const [busy, setBusy] = useState(false);
@@ -209,6 +234,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
     function go(page: View) {
         setView(page);
         setError('');
+        setPasscode('');
         if (dialog.current) dialog.current.scrollTop = 0;
     }
     async function run(task: () => Promise<void> | void) {
@@ -226,11 +252,13 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         }
     }
     // A rejected form keeps its message until the owner changes the input.
-    useEffect(() => setError(''), [limits, anyone, list, days]);
+    useEffect(() => setError(''), [limits, anyone, list, days, auto, passcode]);
 
     const epoch = state?.epoch;
     const send = useCallback(
         async (op: string, args: Record<string, unknown> = {}) => {
+            // Stop at once, even when the companion does not answer.
+            if (['configure', 'lock', 'revoke'].includes(op)) setSession(await automatic({ action: 'stop' }));
             const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
             const next = await callCompanion(op, bound ? { epoch, ...args } : args);
             setState(next);
@@ -249,6 +277,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
             const next = await callCompanion('status').catch(() => undefined);
             if (cancelled || !next?.grant) return;
             setState(next);
+            setSession(await automatic({ action: 'status' }));
             go('home');
         })().catch(() => setError('Cannot read the saved connection.'));
         return () => {
@@ -262,6 +291,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
             assets: Object.fromEntries(Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])),
             recipients: anyone ? null : parseRecipients(list),
             expires: Number(days) ? Date.now() + Number(days) * 86400000 : 0,
+            automatic: auto,
         });
         go('confirm');
     }
@@ -295,15 +325,15 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         let timer: ReturnType<typeof setTimeout>;
         async function tick() {
             try {
+                const background = await automatic({ action: 'status' });
                 let next = await callCompanion('status');
-                for (const order of next.orders.filter((o) => o.status === 'submitted')) {
-                    // eslint-disable-next-line no-await-in-loop
-                    const outcome = await readOutcome(client, order).catch(() => undefined);
-                    // eslint-disable-next-line no-await-in-loop
-                    if (outcome) next = await callCompanion('settle', { id: order.id, ...outcome });
-                }
+                // The background does this itself while it pays automatically.
+                // eslint-disable-next-line no-await-in-loop
+                for (const order of background.active ? [] : next.orders.filter((o) => o.status === 'submitted'))
+                    next = (await settle(client, order).catch(() => undefined)) ?? next;
                 if (stopped || paying.current) return;
                 setOffline('');
+                setSession(background);
                 setState(next);
                 pick((old) => next.orders.find((o) => o.id === old?.id) ?? old);
             } catch (e) {
@@ -336,20 +366,48 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         pick(order);
         go(order.status === 'pending' ? 'review' : 'receipt');
     }
+    /** Nobody looks at an automatic payment first, so it needs named recipients and an end date. */
+    function chooseMode(value: boolean) {
+        setAuto(value);
+        if (!value) return;
+        setAnyone(false);
+        setDays((d) => (d === '0' ? '30' : d));
+    }
     function edit() {
         if (grant) {
             setLimits(Object.fromEntries(Object.entries(grant.rules.assets).map(([a, c]) => [a, toDraft(c)])));
             setAnyone(grant.rules.recipients === null);
             setList(grant.rules.recipients?.join('\n') ?? '');
+            chooseMode(Boolean(grant.rules.automatic));
         }
         setAsset('CCD');
         go('limits');
     }
+    const latest = state?.orders[0];
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
     const addable = heldTokens?.filter((t) => !limits[t.id]) ?? [];
+    const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
+
+    function status() {
+        if (!active) return 'Paused';
+        if (!grant.rules.automatic) return 'You approve each payment';
+        return paysItself ? 'Pays automatically' : 'Automatic payments are off';
+    }
+    const passcodeInput = (
+        <label>
+            Wallet passcode
+            <input type="password" autoComplete="off" value={passcode} onChange={(e) => setPasscode(e.target.value)} />
+        </label>
+    );
+    const automaticNote = (
+        <small>
+            The wallet keeps the key of this one account in memory while Chrome is running, also when you close this
+            window. After you restart Chrome, enter your passcode here to turn it on again.
+        </small>
+    );
 
     function body() {
         switch (view) {
@@ -391,8 +449,8 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                             <code>{instructions}</code>
                         </details>
                         <small>
-                            Your agent can only ask to pay. You approve each payment here, and your keys stay in this
-                            wallet.
+                            Your agent can only ask to pay. You approve each payment here, unless you allow automatic
+                            payments. Your keys stay in this wallet.
                         </small>
                         {review && button('Open offline review', review)}
                     </>
@@ -400,6 +458,21 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
             case 'limits':
                 return (
                     <>
+                        <label>
+                            When the agent wants to pay
+                            <select
+                                value={auto ? 'auto' : 'ask'}
+                                onChange={(e) => chooseMode(e.target.value === 'auto')}
+                            >
+                                <option value="ask">Ask me every time</option>
+                                <option value="auto" disabled={accounts.length < 2}>
+                                    Pay automatically within the limits
+                                </option>
+                            </select>
+                        </label>
+                        {accounts.length < 2 && (
+                            <small>Automatic payments need a separate account for the agent.</small>
+                        )}
                         <label>
                             Asset
                             <select value={asset} onChange={(e) => setAsset(e.target.value)}>
@@ -418,7 +491,10 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 />
                             ))}
                         </div>
-                        <small>Zero blocks spending. Daily limits reset at midnight UTC.</small>
+                        <small>
+                            Zero blocks spending. Network fees count towards the daily and lifetime CCD limits. Daily
+                            limits reset at midnight UTC.
+                        </small>
                         {addable.length > 0 && (
                             <label>
                                 Add a token
@@ -445,7 +521,9 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 onChange={(e) => setAnyone(e.target.value === 'any')}
                             >
                                 <option value="some">Only these accounts</option>
-                                <option value="any">Any account</option>
+                                <option value="any" disabled={auto}>
+                                    Any account
+                                </option>
                             </select>
                         </label>
                         {!anyone && (
@@ -460,7 +538,9 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 <option value="1">1 day</option>
                                 <option value="7">7 days</option>
                                 <option value="30">30 days</option>
-                                <option value="0">Until revoked</option>
+                                <option value="0" disabled={auto}>
+                                    Until revoked
+                                </option>
                             </select>
                         </label>
                         {button('Continue', reviewPermissions, true)}
@@ -475,7 +555,10 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                     <Robot />
                                     <h3>{name} wants to connect</h3>
                                     <p>
-                                        It runs on this computer. It can ask to pay, and you approve each payment here.
+                                        It runs on this computer. It can ask to pay
+                                        {rules.automatic
+                                            ? ', and the wallet pays within these limits.'
+                                            : ', and you approve each payment here.'}
                                     </p>
                                 </section>
                             )}
@@ -493,6 +576,9 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                             )}
                             <section>
                                 <Row title="Network">{isMainnet ? 'Mainnet · real funds' : 'Testnet'}</Row>
+                                <Row title="Payments">
+                                    {rules.automatic ? 'Automatic, without asking' : 'You approve each one'}
+                                </Row>
                                 {usable && <Row title="Pays from">{short(grant.payer)}</Row>}
                                 {Object.entries(rules.assets).map(([a, c]) => (
                                     <React.Fragment key={a}>
@@ -515,9 +601,19 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 </Row>
                             </section>
                             {!usable && taken && <small>This replaces the permissions this computer has now.</small>}
+                            {rules.automatic && (
+                                <>
+                                    {info && (
+                                        <Row title="This account holds">{microCcd(info.accountAvailableBalance)}</Row>
+                                    )}
+                                    {automaticNote}
+                                    {passcodeInput}
+                                </>
+                            )}
                             {button(
                                 usable ? 'Save permissions' : 'Approve connection',
                                 async () => {
+                                    if (rules.automatic) await automatic({ action: 'verify', passcode });
                                     const { client: agent, epoch: fresh } =
                                         usable && state ? state : await send('pair');
                                     await send('configure', {
@@ -531,8 +627,10 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                         },
                                     });
                                     go('home');
+                                    if (rules.automatic) setSession(await automatic({ action: 'start', passcode }));
                                 },
-                                true
+                                true,
+                                rules.automatic && !passcode
                             )}
                             <div className="aw-grid">
                                 {jump('Change limits', 'limits')}
@@ -566,13 +664,22 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                         <section className="aw-hero">
                             <div className="aw-row">
                                 <Robot />
-                                <strong>{active ? 'You approve each payment' : 'Paused'}</strong>
+                                <strong>{status()}</strong>
                             </div>
                             <h3>{grant.name}</h3>
                             <code>{grant.payer}</code>
                         </section>
                         {offline && <p role="alert">{offline} Trying again.</p>}
-                        {pending && button(`Review ${amountText(pending)}`, () => show(pending), true)}
+                        {active && grant.rules.automatic && !session.active && (
+                            <>
+                                <p>
+                                    {session.ended ? `${session.ended} ` : ''}Requests wait for your approval until you
+                                    turn automatic payments on.
+                                </p>
+                                {jump('Turn on automatic payments', 'unlock', !pending)}
+                            </>
+                        )}
+                        {pending && !paysItself && button(`Review ${amountText(pending)}`, () => show(pending), true)}
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
                             {info && <Row title="CCD available">{microCcd(info.accountAvailableBalance)}</Row>}
@@ -583,7 +690,16 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 </Row>
                             ))}
                         </section>
-                        {!pending && active && <small>No request waiting. New ones appear here automatically.</small>}
+                        {!pending && active && !grant.rules.automatic && (
+                            <small>No request waiting. New ones appear here automatically.</small>
+                        )}
+                        {paysItself && (
+                            <small>
+                                {pending || latest?.status === 'submitted'
+                                    ? 'Paying now…'
+                                    : 'You can close this window. Payments continue while Chrome is running.'}
+                            </small>
+                        )}
                         <div className="aw-grid">
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
@@ -603,6 +719,28 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                   await send('lock');
                               })}
                     </>
+                );
+            case 'unlock':
+                return (
+                    grant && (
+                        <>
+                            <p>
+                                {grant.name} can then pay {grant.rules.recipients?.map(short).join(', ')} without asking
+                                you, within the limits you approved.
+                            </p>
+                            {automaticNote}
+                            {passcodeInput}
+                            {button(
+                                'Turn on',
+                                async () => {
+                                    setSession(await automatic({ action: 'start', passcode }));
+                                    go('home');
+                                },
+                                true,
+                                !passcode
+                            )}
+                        </>
+                    )
                 );
             case 'review':
                 return (
@@ -638,6 +776,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                             <section>
                                 <Row title="Payer">{short(selected.payer)}</Row>
                                 <Row title="Order">{short(selected.order)}</Row>
+                                {selected.fee && <Row title="Network fee, up to">{fromUnits(selected.fee, 6)} CCD</Row>}
                                 <small>{selected.origin}</small>
                                 {selected.hash && (
                                     <>
@@ -661,7 +800,8 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 <>
                                     <p>The wallet closed before this payment was signed. Nothing was sent.</p>
                                     {button('Release the reserved amount', async () => {
-                                        const next = await send('release', { id: selected.id });
+                                        const next = await exclusive(() => release(selected));
+                                        setState(next);
                                         const order = next.orders.find((o) => o.id === selected.id);
                                         if (order) show(order);
                                     })}

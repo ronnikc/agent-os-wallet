@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Raise this for every published build, so that a tester can see which one Chrome runs.
+const build = 3;
 const out = process.argv[2] && path.resolve(process.argv[2]);
 if (!out || fs.existsSync(out)) {
     console.error('Usage: node package.cjs <new output directory>');
@@ -21,6 +23,7 @@ const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
 if (/simulation|development/i.test(manifest.name)) throw new Error('Use a production build');
 manifest.name = 'Concordium Agent Wallet (test build)';
 manifest.short_name = 'Agent Wallet';
+manifest.version = `${manifest.version}.${build}`;
 manifest.description =
     'Independent test build of the Concordium Browser Wallet with agent payments. Not a Concordium release.';
 // A fixed key gives every copy the same extension ID, wherever the folder is. Only the public half exists.
@@ -41,4 +44,4 @@ const companion = fs.readFileSync(path.join(extension, 'agent-companion.cjs'));
 const sha256 = crypto.createHash('sha256').update(companion).digest('hex');
 const published = `agent-companion-${sha256.slice(0, 12)}.cjs`;
 fs.writeFileSync(path.join(path.dirname(out), published), companion);
-console.log(JSON.stringify({ out, id, published, sha256 }, null, 2));
+console.log(JSON.stringify({ out, id, version: manifest.version, published, sha256 }, null, 2));
