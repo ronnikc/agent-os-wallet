@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+-   Keep the checked accounts in the connection prompt in sync with the addresses shared with the site when deselecting or filtering accounts.
+
 ### Added
 
 -   Switch accounts from the active site in the wallet picker, with explicit approval before sharing another address.
