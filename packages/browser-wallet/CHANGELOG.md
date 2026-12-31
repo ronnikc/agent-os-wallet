@@ -33,6 +33,10 @@
 
 -   Keep token visibility and addition dates per account and network. Ignore stale PLT discoveries and preserve manual edits. Confirm changes only after saving and report failed writes.
 
+### Fixed
+
+-   Offer a retry when Activity fails to load and ignore late results after account or network changes. Allow failed Testnet CCD requests to be retried.
+
 ## 2.12.2
 
 ### Updated
