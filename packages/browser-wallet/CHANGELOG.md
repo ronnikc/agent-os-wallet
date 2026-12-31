@@ -63,6 +63,10 @@
 
 -   Keep the selected token ID when opening details, raw metadata, Send or Hide for a multi-token CIS-2 contract.
 
+### Fixed
+
+-   Prevent repeated Send clicks during submission and report when a transfer could not be confirmed.
+
 ## 2.12.2
 
 ### Updated

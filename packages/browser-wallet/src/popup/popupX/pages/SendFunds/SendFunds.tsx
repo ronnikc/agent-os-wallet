@@ -145,6 +145,7 @@ function SendFunds({ address }: SendFundsProps) {
         [token, address, amount, memo, contractClient, metadata?.decimals, getFee]
     );
 
+    const [sending, setSending] = useState(false);
     const [showConfirmationPage, setShowConfirmationPage] = useState(false);
     const onSubmit = () => {
         if (fee && metadata && !metadata.moduleState?.denyList) setShowConfirmationPage(true);
@@ -156,8 +157,11 @@ function SendFunds({ address }: SendFundsProps) {
 
     return (
         <>
-            <FullscreenNotice open={showConfirmationPage} onClose={() => setShowConfirmationPage(false)}>
-                {fee && <SendFundsConfirm sender={address} values={form.getValues()} fee={fee} />}
+            <FullscreenNotice
+                open={showConfirmationPage}
+                onClose={sending ? undefined : () => setShowConfirmationPage(false)}
+            >
+                {fee && <SendFundsConfirm onBusy={setSending} sender={address} values={form.getValues()} fee={fee} />}
             </FullscreenNotice>
             <Page className="send-funds-container">
                 <div className="send-funds-scroll-wrapper">
