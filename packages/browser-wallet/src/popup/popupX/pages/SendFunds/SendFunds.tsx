@@ -36,6 +36,7 @@ import { encodeMemo, parseTokenAmount } from '@popup/popupX/shared/utils/helpers
 import { grpcClientAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { logError } from '@shared/utils/log-helpers';
 import FullscreenNotice from '@popup/popupX/shared/FullscreenNotice';
+import AccountRecipient from './AccountRecipient';
 import SendFundsConfirm from './Confirm';
 import { CIS2_TRANSFER_NRG_OFFSET, useTokenMetadata } from './util';
 
@@ -176,6 +177,7 @@ function SendFunds({ address }: SendFundsProps) {
                                 <TokenAmount
                                     buttonMaxLabel={t('sendMax')}
                                     receiver
+                                    receiverPicker={<AccountRecipient sender={address.address} form={form} />}
                                     fee={fee ?? CcdAmount.zero()}
                                     form={form}
                                     accountInfo={accountInfo}

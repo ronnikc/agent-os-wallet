@@ -82,6 +82,7 @@
 ### Fixed
 
 -   Keep token search results, pagination and selections scoped to the current search.
+-   Choose a confirmed account from this wallet as a transfer recipient without copying its address.
 
 ## 2.12.2
 
