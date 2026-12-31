@@ -462,13 +462,19 @@ dialog.site-switch {
     margin-left: auto;
     display: grid;
     place-items: center;
+    padding: 0;
     color: #83f2d1;
     background: #1c3531;
     border: 1px solid #39635b;
-    border-radius: 9px;
-    width: 34px;
-    height: 34px;
+    border-radius: $semantic-radius-s;
+    width: rem(32px);
+    height: rem(32px);
     cursor: pointer;
+
+    // Sits next to the connection icon, which otherwise takes the free space itself.
+    & + .main-header__connection {
+        margin-left: 0;
+    }
 }
 
 dialog.aw {
@@ -549,6 +555,15 @@ dialog.aw {
         font-size: 13px;
         color: #b2bfc2;
         line-height: 1.45;
+    }
+
+    ol {
+        display: grid;
+        gap: 8px;
+        margin: 0;
+        padding-left: 18px;
+        color: #c2cbcd;
+        font-size: 14px;
     }
 
     code {

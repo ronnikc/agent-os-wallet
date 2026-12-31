@@ -47,18 +47,46 @@ export type LiveState = {
     orders: LiveOrder[];
 };
 
+/** What the companion tells a wallet that is not connected yet. The agent chose the name itself. */
+export type LiveRequest = { requested: string | null; connected: boolean };
+
 const host = 'com.concordium.agent_wallet';
-const credential = 'agentWalletControlV1';
-/** The control credential stays in trusted Chrome session storage. It is never shown or given to the agent. */
-export async function callCompanion(op: string, args: Record<string, unknown> = {}): Promise<LiveState> {
-    const auth = (await chrome.storage.session.get(credential))[credential];
-    if (!auth && op !== 'pair') throw new Error('Pair the local companion first.');
+const connection = 'agentWalletConnectionV1';
+type Connection = { auth: string; grant?: LiveGrant };
+const readConnection = async (): Promise<Connection | undefined> =>
+    (await chrome.storage.local.get(connection))[connection];
+
+/** Chrome storage returns the keys of an object in another order, so compare them sorted. */
+const terms = ({ paused, ...grant }: LiveGrant) =>
+    JSON.stringify(grant, (_, value) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+            : value
+    );
+/** The companion runs outside the browser. Never act on permissions that differ from what the owner approved here. */
+export const isApproved = (reported: LiveGrant, approved?: LiveGrant) =>
+    Boolean(approved) && terms(reported) === terms(approved as LiveGrant);
+
+async function native(op: string, args: Record<string, unknown>, auth?: string) {
     const reply = await chrome.runtime.sendNativeMessage(host, { op, args, auth }).catch(() => undefined);
     if (!reply?.result)
-        throw new Error(String(reply?.error || 'Companion unavailable. Start it again.').replace(/_/g, ' '));
-    const { auth: key, ...snapshot } = reply.result;
-    if (op === 'pair') await chrome.storage.session.set({ [credential]: key });
-    if (op === 'revoke') await chrome.storage.session.remove(credential);
+        throw new Error(String(reply?.error || 'The agent is not reachable on this computer.').replace(/_/g, ' '));
+    return reply.result;
+}
+export const findRequest = (): Promise<LiveRequest> => native('hello', {});
+
+/** The control credential stays in the extension. It is never shown or given to the agent. */
+export async function callCompanion(op: string, args: Record<string, unknown> = {}): Promise<LiveState> {
+    const saved = await readConnection();
+    if (!saved && op !== 'pair') throw new Error('Connect your agent first.');
+    const { auth, ...snapshot } = await native(op, args, saved?.auth);
+    if (op === 'pair') await chrome.storage.local.set({ [connection]: { auth } });
+    else if (op === 'revoke') await chrome.storage.local.remove(connection);
+    else if (op === 'configure') {
+        const { paused, ...grant } = args.profile as LiveGrant;
+        await chrome.storage.local.set({ [connection]: { ...saved, grant } });
+    } else if (snapshot.grant && !isApproved(snapshot.grant, saved?.grant))
+        throw new Error('The permissions were changed outside this wallet. Approve the connection again.');
     return snapshot;
 }
 
@@ -113,15 +141,25 @@ export async function preflight(
     genesisHash: string,
     payer: string,
     order: LiveOrder,
-    fee: CcdAmount.Type
+    fee: CcdAmount.Type,
+    { rules }: LiveGrant
 ) {
     if (order.network !== genesisHash) throw new Error('This payment belongs to another network.');
     if (order.payer !== payer) throw new Error('This payment belongs to another account.');
     if (order.status !== 'pending' || order.expires <= Date.now()) throw new Error('This request has expired.');
     if (order.asset === 'CCD' && order.decimals !== 6) throw new Error('Unexpected token precision.');
+    const caps = Object.entries(rules.assets).find(([asset]) => asset === order.asset)?.[1];
+    if (!caps || caps.decimals !== order.decimals || BigInt(order.amount) > BigInt(caps.per))
+        throw new Error('This payment is above the limit you approved.');
+    if (rules.expires && rules.expires <= Date.now()) throw new Error('The access you approved has ended.');
     const sender = AccountAddress.fromBase58(payer);
     const recipient = AccountAddress.fromBase58(order.payTo);
     if (AccountAddress.isAlias(sender, recipient)) throw new Error('The payer and the recipient are the same account.');
+    if (
+        rules.recipients &&
+        !rules.recipients.some((r) => AccountAddress.isAlias(AccountAddress.fromBase58(r), recipient))
+    )
+        throw new Error('You have not allowed this recipient.');
     const { genesisBlock } = await client.getConsensusStatus();
     if (genesisBlock.toString() !== genesisHash) throw new Error('The node is on another network.');
     try {
@@ -177,11 +215,32 @@ export async function readOutcome(
     return second === 'absent' ? { outcome: 'not_included', block: null } : second;
 }
 
-export const liveInstructions = [
-    'Connect to my Concordium wallet companion on this computer using MCP over stdio.',
-    'Command: node   Arguments: ["<absolute path>/agent-companion/live.cjs", "mcp"]',
-    'Confirm that get_budget, propose_payment, payment_status and cancel_proposal are available, then call get_budget.',
-    'Payments are real. Propose a payment only when I ask for one. I approve each payment in my wallet.',
-    'Poll payment_status after a proposal. Only "finalized" means paid. Never pay twice for the same order.',
-    'Never ask for my seed phrase, passcode, private keys or pairing code.',
-].join('\n');
+const site = 'https://agent-os-protocol.com/concordium-agent-wallet';
+/** Everything an agent needs to install the companion. The checksum pins the exact file built with this wallet. */
+export const agentInstructions = (
+    extension: string,
+    sha256: string
+) => `Set up my Concordium Agent Wallet on this computer. Do the steps yourself. Stop only when I have to act.
+
+1. You need to run commands on this computer itself, not in a cloud sandbox. If you cannot, tell me and stop.
+2. Check for Node.js 22.16 or newer with "node --version". If it is missing, install the current LTS version from nodejs.org.
+3. Download the companion, a small program that runs only on this computer. The source is open.
+   ${site}/agent-companion-${sha256.slice(0, 12)}.cjs
+   If that fails, use agent-companion.cjs from the "extension" folder of the wallet I downloaded.
+4. Check that its SHA-256 is ${sha256}
+   Never run a file with another checksum.
+5. Run: node <downloaded file> setup --agent NAME --extension ${extension}
+   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
+6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
+7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node <installed file> call TOOL JSON
+
+Rules from now on: payments are real. Propose one only when I ask, and I approve each one in my wallet. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.`;
+
+export async function liveInstructions() {
+    const file = await (await fetch(chrome.runtime.getURL('agent-companion.cjs'))).arrayBuffer();
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', file));
+    return agentInstructions(
+        chrome.runtime.id,
+        Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    );
+}

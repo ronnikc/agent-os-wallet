@@ -5,6 +5,7 @@ import { sassPlugin } from 'esbuild-sass-plugin';
 import svgrPlugin from 'esbuild-plugin-svgr';
 import { copy } from 'esbuild-plugin-copy';
 import fs from 'fs';
+import { bundle } from '../agent-companion/bundle.cjs';
 import { manifestPlugin } from './plugins/chrome-extension-manifest-v3';
 import { isDevelopmentBuild } from '../src/shared/utils/environment-helpers';
 
@@ -80,6 +81,8 @@ const config: BuildOptions = {
 };
 
 (async () => {
+    // The wallet reads this file to put its checksum in the agent instructions.
+    await bundle('dist/agent-companion.cjs');
     if (watch) {
         const ctx = await esbuild.context(config);
         await ctx.watch();

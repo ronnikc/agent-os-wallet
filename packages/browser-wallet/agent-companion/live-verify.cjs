@@ -1,4 +1,4 @@
-// Checks for the live companion. Uses a volatile journal, except for the last section on Node 22.16+.
+// Checks for the live companion. The last section installs the bundle in a disposable home on Node 22.16+.
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
@@ -53,7 +53,7 @@ async function main() {
         return r;
     };
     const pair = async () => {
-        const r = await app.dispatch({ role: 'wallet', op: 'pair', args: { pin: app.pin } });
+        const r = await app.dispatch({ role: 'wallet', op: 'pair', args: {} });
         ({ auth, epoch } = r);
         return r;
     };
@@ -64,12 +64,18 @@ async function main() {
     };
     const spent = async (a = 'CCD') => (await wallet('status')).books[a].spent;
 
-    // Nothing works before pairing, and an agent can never use a wallet operation.
+    // Nothing works before the owner approves, and an agent can never use a wallet operation.
+    const hello = () => app.dispatch({ role: 'wallet', op: 'hello' });
     await assert.rejects(agent('propose_payment', order), /not_paired/);
-    await assert.rejects(app.dispatch({ role: 'wallet', op: 'status', auth: undefined }), /unpaired/);
-    await assert.rejects(app.dispatch({ role: 'wallet', op: 'pair', args: { pin: '1' } }), /invalid_code/);
+    assert.deepEqual(await hello(), { client: profile.client, requested: null, connected: false });
+    await assert.rejects(agent('connect', { app: '<b>' }), /invalid_name/);
+    assert.deepEqual(await agent('connect', { app: 'Claude' }), { connected: false });
+    assert.equal((await hello()).requested, 'Claude');
+    for (const wrong of [undefined, '', 'ab'.repeat(32)])
+        await assert.rejects(app.dispatch({ role: 'wallet', op: 'status', auth: wrong }), /unpaired/);
     await pair();
-    await assert.rejects(app.dispatch({ role: 'wallet', op: 'pair', args: { pin: app.pin } }), /start_again/);
+    assert(!disk.includes(auth), 'the credential must not be stored');
+    await assert.rejects(agent('get_budget'), /not_paired/);
     for (const change of [
         { network: 'ff'.repeat(32) },
         { client: 'other' },
@@ -145,14 +151,23 @@ async function main() {
     await assert.rejects(agent('propose_payment', { ...order, order: 'five' }), /inactive/);
     await wallet('configure', { profile });
 
-    // A sent payment survives a restart, a lost session and a new pairing.
+    // The connection, the limits, an open request and a sent payment all survive a restart.
+    const open5 = await agent('propose_payment', { ...order, order: 'open' });
+    app = open();
+    await wallet('status');
+    assert.equal(await status(open5.id), 'pending');
+    await wallet('decline', { id: open5.id });
     const sixth = await agent('propose_payment', { ...order, order: 'six' });
     await pay(sixth.id);
     app = open();
-    await assert.rejects(wallet('status'), /unpaired/);
-    const again = await pair();
-    assert(again.grant.paused);
-    assert.equal(again.orders.find((o) => o.id === sixth.id).status, 'submitted');
+    assert.equal((await wallet('status')).orders.find((o) => o.id === sixth.id).status, 'submitted');
+    // Another wallet that connects gets no permissions, and locks out the first one.
+    const first5 = auth;
+    assert.equal((await pair()).grant, null);
+    await assert.rejects(app.dispatch({ role: 'wallet', op: 'status', auth: first5 }), /unpaired/);
+    await assert.rejects(agent('get_budget'), /not_paired/);
+    await wallet('configure', { profile });
+    assert.equal(await status(sixth.id), 'submitted');
     await wallet('settle', { id: sixth.id, outcome: 'finalized', block });
     assert.equal(await spent(), '4000000');
 
@@ -191,61 +206,111 @@ async function main() {
     broken = false;
     await assert.rejects(wallet('status'), /storage_failure/);
     app = open();
-    await pair();
     assert.equal(await spent(), '7000000');
     await wallet('configure', { profile });
     await wallet('revoke');
+    assert.equal((await hello()).requested, null);
     await assert.rejects(agent('get_budget'), /not_paired/);
+    assert.equal((await hello()).requested, 'Claude');
     console.log('live policy ok');
     await processes();
 }
 
-/** Installer, SQLite, native frames and MCP in separate processes with a disposable home directory. */
+/** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */
 async function processes() {
     const [major, minor] = process.versions.node.split('.').map(Number);
     if (major < 22 || (major === 22 && minor < 16) || process.platform === 'win32') return;
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-'));
-    const env = { ...process.env, HOME: home };
-    const script = require.resolve('./live.cjs');
+    const { CODEX_HOME, ...rest } = process.env;
+    const env = { ...rest, HOME: home, CLAUDE_CONFIG_DIR: home };
+    const download = path.join(home, 'agent-companion.cjs');
+    const installed = path.join(home, '.concordium-agent-wallet/agent-companion.cjs');
     const id = 'a'.repeat(32);
+    const run = (...args) => spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 20000 });
+    const at = (file) => path.join(home, file);
+    const services = () =>
+        spawnSync('pgrep', ['-f', installed + ' start'], { encoding: 'utf8' })
+            .stdout.split('\n')
+            .filter(Boolean);
     const children = [];
     try {
-        assert.notEqual(spawnSync(process.execPath, [script, 'install', 'bad'], { env }).status, 0);
-        assert.equal(spawnSync(process.execPath, [script, 'install', id], { env }).status, 0);
+        await require('./bundle.cjs').bundle(download);
+        assert.notEqual(run(download, 'setup', '--agent', 'other', '--extension', 'bad').status, 0);
+        assert.notEqual(run(download, 'setup', '--agent', 'constructor', '--extension', id).status, 0);
+
+        // Settings of other programs keep their content, and a second run changes nothing.
+        const desktop = at(
+            process.platform === 'darwin'
+                ? 'Library/Application Support/Claude/claude_desktop_config.json'
+                : '.config/Claude/claude_desktop_config.json'
+        );
+        fs.mkdirSync(path.dirname(desktop), { recursive: true });
+        fs.writeFileSync(desktop, '{"theme":"dark","mcpServers":{"mine":{"command":"x"}}}');
+        fs.mkdirSync(at('.codex'));
+        fs.writeFileSync(at('.codex/config.toml'), 'model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n');
+        for (const agent of ['claude-desktop', 'chatgpt', 'antigravity', 'cursor'])
+            for (let i = 0; i < 2; i += 1) {
+                const r = run(download, 'setup', '--agent', agent, '--extension', id);
+                assert.equal(r.status, 0, r.stderr);
+            }
+        const command = { command: process.execPath, args: [installed, 'mcp'] };
+        const servers = (file) => JSON.parse(fs.readFileSync(file)).mcpServers;
+        assert.deepEqual(servers(desktop), { mine: { command: 'x' }, 'concordium-agent-wallet': command });
+        assert.equal(JSON.parse(fs.readFileSync(desktop)).theme, 'dark');
+        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['concordium-agent-wallet'], command);
+        assert.deepEqual(servers(at('.cursor/mcp.json'))['concordium-agent-wallet'], command);
+        const toml = fs.readFileSync(at('.codex/config.toml'), 'utf8');
+        assert(toml.startsWith('model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n\n[mcp_servers.concordium'));
+        assert.equal(toml.split('[mcp_servers.concordium-agent-wallet]').length, 2);
+        // Settings that cannot be read are left alone and the owner gets the text to add.
+        fs.writeFileSync(at('.cursor/mcp.json'), '{ // comment');
+        const manual = run(download, 'setup', '--agent', 'cursor', '--extension', id);
+        assert(manual.status === 0 && manual.stdout.includes('"mcpServers"'));
+        assert.equal(fs.readFileSync(at('.cursor/mcp.json'), 'utf8'), '{ // comment');
+        fs.rmSync(download);
+
         const folder =
             process.platform === 'darwin' ? 'Library/Application Support/Google/Chrome' : '.config/google-chrome';
-        const file = path.join(home, folder, 'NativeMessagingHosts/com.concordium.agent_wallet.json');
-        const manifest = JSON.parse(fs.readFileSync(file));
+        const manifest = JSON.parse(
+            fs.readFileSync(path.join(home, folder, 'NativeMessagingHosts/com.concordium.agent_wallet.json'))
+        );
         assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
-        const daemon = spawn(process.execPath, [script, 'start'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-        children.push(daemon);
-        let pin;
-        for await (const line of createInterface({ input: daemon.stderr }))
-            if (line.includes('Enter this once')) {
-                pin = line.split(' ').pop();
-                break;
-            }
-        const native = (message, origin = manifest.allowed_origins[0]) => {
+        const frame = (message) => {
             const payload = Buffer.from(JSON.stringify(message));
             const size = Buffer.alloc(4);
             size.writeUInt32LE(payload.length);
-            // An empty PATH matches a browser started from a desktop icon.
-            const r = spawnSync(manifest.path, [origin], {
-                env: { HOME: home, PATH: '' },
-                input: Buffer.concat([size, payload]),
-                timeout: 12000,
-            });
+            return Buffer.concat([size, payload]);
+        };
+        // An empty PATH matches a browser started from a desktop icon.
+        const native = (message, origin = manifest.allowed_origins[0]) => {
+            const options = { env: { HOME: home, PATH: '' }, input: frame(message), timeout: 12000 };
+            const r = spawnSync(manifest.path, [origin], options);
             return r.status === 0 ? JSON.parse(r.stdout.subarray(4)) : undefined;
         };
-        const { result } = native({ op: 'pair', args: { pin } });
+        assert.equal(native({ op: 'hello' }).result.requested, 'Cursor');
+        assert.equal(native({ op: 'hello' }, 'https://evil.example'), undefined);
+        const { result } = native({ op: 'pair' });
         const configured = native({
             op: 'configure',
             auth: result.auth,
             args: { epoch: result.epoch, profile: { ...profile, client: result.client } },
         });
         assert(!configured.error, configured.error);
-        assert.equal(native({ op: 'status' }, 'https://evil.example'), undefined);
-        const mcp = spawn(process.execPath, [script, 'mcp'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+        assert(run(installed, 'wait').stdout.startsWith('Connected.'));
+        assert.equal(JSON.parse(run(installed, 'call', 'propose_payment', '{}').stdout).error, 'invalid_input');
+
+        // Kill the service without cleanup. Several programs that need it at once start exactly one.
+        assert.equal(services().length, 1);
+        process.kill(Number(services()[0]), 'SIGKILL');
+        const calls = Array.from({ length: 6 }, () => {
+            const child = spawn(process.execPath, [installed, 'call', 'get_budget'], { env });
+            return once(child, 'exit').then(([code]) => code);
+        });
+        assert.deepEqual(await Promise.all(calls), [0, 0, 0, 0, 0, 0]);
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        assert.equal(services().length, 1);
+
+        const mcp = spawn(process.execPath, [installed, 'mcp'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
         children.push(mcp);
         const lines = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
         const rpc = async (method, params, rpcId = 1) => {
@@ -258,17 +323,15 @@ async function processes() {
             (await rpc('tools/list')).tools.map((t) => t.name),
             ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal']
         );
-        const r = await rpc('tools/call', { name: 'propose_payment', arguments: order });
-        assert.equal(JSON.parse(r.content[0].text).status, 'pending');
-        console.log('live transport ok');
+        const propose = async (args) =>
+            JSON.parse((await rpc('tools/call', { name: 'propose_payment', arguments: args })).content[0].text);
+        assert.match((await propose({ ...order, amount: '3000001' })).hint, /Do not split/);
+        assert.equal((await propose(order)).status, 'pending');
+        console.log('live install and transport ok');
     } finally {
-        for (const child of children) {
-            if (child.exitCode === null) {
-                const done = once(child, 'exit');
-                child.kill();
-                await done;
-            }
-        }
+        for (const child of children) child.kill();
+        for (const pid of services()) process.kill(Number(pid), 'SIGKILL');
+        await new Promise((resolve) => setTimeout(resolve, 200));
         fs.rmSync(home, { recursive: true, force: true });
     }
 }

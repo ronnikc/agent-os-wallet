@@ -11,7 +11,9 @@ import { allowHost, hostReady } from './host';
 import {
     callCompanion,
     LiveCaps,
+    findRequest,
     liveInstructions,
+    LiveGrant,
     LiveOrder,
     LiveRules,
     LiveState,
@@ -21,14 +23,12 @@ import {
     readOutcome,
 } from './live';
 import { fromUnits, short, toUnits } from './model';
-import { Amount, Copy, Robot, Row } from './parts';
+import { Amount, Robot, Row } from './parts';
 
 const views = {
-    start: 'Agent wallet',
-    connect: 'Connect your agent',
-    pair: 'Pair this computer',
+    start: 'Connect your agent',
     limits: 'Spending limits',
-    confirm: 'Review permissions',
+    confirm: 'Permissions',
     home: 'Agent wallet',
     review: 'Approve payment',
     receipt: 'Payment details',
@@ -37,6 +37,7 @@ const views = {
 };
 type View = keyof typeof views;
 const REFRESH_INTERVAL = 4000;
+const LOOKUP_INTERVAL = 2000;
 const statusText: Record<LiveOrder['status'], string> = {
     pending: 'Waiting for you',
     approved: 'Not sent',
@@ -58,6 +59,8 @@ const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message :
 
 type Draft = { per: string; daily: string; total: string; count: string; decimals: number };
 const blank = (decimals: number): Draft => ({ per: '0', daily: '0', total: '0', count: '0', decimals });
+// A small budget to start with. The owner still approves every payment.
+const starter: Draft = { per: '100', daily: '500', total: '2000', count: '10', decimals: 6 };
 const toDraft = (c: LiveCaps): Draft => ({
     per: fromUnits(c.per, c.decimals),
     daily: fromUnits(c.daily, c.decimals),
@@ -77,12 +80,13 @@ function toCaps(asset: string, d: Draft): LiveCaps {
 type ReviewProps = {
     order: LiveOrder;
     payer: string;
+    grant: LiveGrant;
     send: (op: string, args?: Record<string, unknown>) => Promise<LiveState>;
     done: (state?: LiveState) => void;
     onBusy: (busy: boolean) => void;
 };
 /** Mounted per order, so a refresh can never swap the payment under the approve button. */
-function Review({ order, payer, send, done, onBusy }: ReviewProps) {
+function Review({ order, payer, grant, send, done, onBusy }: ReviewProps) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const transaction = useRef(paymentTransaction(order)).current;
@@ -112,7 +116,7 @@ function Review({ order, payer, send, done, onBusy }: ReviewProps) {
     const approve = () =>
         guarded(async () => {
             if (!fee || !key) throw new Error('The payer account is not ready. Try again in a moment.');
-            await preflight(client, network.genesisHash, payer, order, fee);
+            await preflight(client, network.genesisHash, payer, order, fee, grant);
             await send('claim', { id: order.id });
             let recorded = false;
             try {
@@ -168,33 +172,32 @@ type Props = {
     current: string;
     close: () => void;
     review?: () => void;
-    resume?: boolean;
 };
-export default function LiveAgent({ accounts, current, close, review, resume }: Props) {
+export default function LiveAgent({ accounts, current, close, review }: Props) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const isMainnet = network.genesisHash === mainnet.genesisHash;
     const others = accounts.filter((a) => a.address !== current);
     const [view, setView] = useState<View>('start');
     const [state, setState] = useState<LiveState>();
-    const [name, setName] = useState('My agent');
+    const [name, setName] = useState('');
+    const [taken, setTaken] = useState(false);
+    const [instructions, setInstructions] = useState('');
+    const [copied, setCopied] = useState('');
     const [payer, setPayer] = useState((others[0] ?? accounts[0]).address);
-    const [pin, setPin] = useState('');
-    const [limits, setLimits] = useState<Record<string, Draft>>({ CCD: blank(6) });
+    const [limits, setLimits] = useState<Record<string, Draft>>({ CCD: starter });
     const [asset, setAsset] = useState('CCD');
-    const [anyone, setAnyone] = useState(false);
+    const [anyone, setAnyone] = useState(true);
     const [list, setList] = useState('');
-    const [days, setDays] = useState('7');
+    const [days, setDays] = useState('30');
     const [rules, setRules] = useState<LiveRules>();
-    const [accepted, accept] = useState(false);
     const [selected, pick] = useState<LiveOrder>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const [offline, setOffline] = useState(false);
+    const [offline, setOffline] = useState('');
     const gate = useRef(false);
     const paying = useRef(false);
     const dialog = useRef<HTMLDialogElement>(null);
-    const draftKey = `agentWalletDraft:${network.genesisHash}`;
     const grant = state?.grant ?? undefined;
     const usable = grant && grant.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
     const info: AccountInfo | undefined = useAsyncMemo(
@@ -206,8 +209,6 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
     function go(page: View) {
         setView(page);
         setError('');
-        accept(false);
-        if (page !== 'pair') setPin('');
         if (dialog.current) dialog.current.scrollTop = 0;
     }
     async function run(task: () => Promise<void> | void) {
@@ -231,7 +232,7 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
     const send = useCallback(
         async (op: string, args: Record<string, unknown> = {}) => {
             const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
-            const next = await callCompanion(op, bound ? { ...args, epoch } : args);
+            const next = await callCompanion(op, bound ? { epoch, ...args } : args);
             setState(next);
             return next;
         },
@@ -243,27 +244,48 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
         node?.showModal();
         let cancelled = false;
         (async () => {
-            const draft = (await chrome.storage.session.get(draftKey))[draftKey];
-            if (cancelled) return;
-            if (draft) {
-                setName(draft.name);
-                if (accounts.some((a) => a.address === draft.payer)) setPayer(draft.payer);
-            }
-            if (resume) {
-                go('pair');
-                return;
-            }
+            liveInstructions().then(setInstructions, () => setError('Cannot prepare the instructions.'));
             if (!hostReady()) return;
             const next = await callCompanion('status').catch(() => undefined);
-            if (cancelled || !next) return;
+            if (cancelled || !next?.grant) return;
             setState(next);
-            if (next.grant) go('home');
-        })().catch(() => setError('Cannot read the saved session.'));
+            go('home');
+        })().catch(() => setError('Cannot read the saved connection.'));
         return () => {
             cancelled = true;
             node?.close();
         };
-    }, [draftKey, resume]);
+    }, []);
+
+    function reviewPermissions() {
+        setRules({
+            assets: Object.fromEntries(Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])),
+            recipients: anyone ? null : parseRecipients(list),
+            expires: Number(days) ? Date.now() + Number(days) * 86400000 : 0,
+        });
+        go('confirm');
+    }
+    // Wait for the agent to finish its setup, then show its request.
+    const waiting = view === 'start' && !grant && hostReady();
+    useEffect(() => {
+        if (!waiting) return undefined;
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout>;
+        async function look() {
+            const found = await findRequest().catch(() => undefined);
+            if (stopped) return;
+            if (found?.requested) {
+                setName(found.requested);
+                setTaken(found.connected);
+                reviewPermissions();
+            } else timer = setTimeout(look, LOOKUP_INTERVAL);
+        }
+        look();
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+        };
+    }, [waiting]);
 
     // Keep the inbox current and reconcile sent payments with the chain while the dialog is open.
     const watching = Boolean(usable) && ['home', 'activity', 'receipt'].includes(view);
@@ -281,11 +303,11 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                     if (outcome) next = await callCompanion('settle', { id: order.id, ...outcome });
                 }
                 if (stopped || paying.current) return;
-                setOffline(false);
+                setOffline('');
                 setState(next);
                 pick((old) => next.orders.find((o) => o.id === old?.id) ?? old);
-            } catch {
-                if (!stopped) setOffline(true);
+            } catch (e) {
+                if (!stopped) setOffline(messageOf(e));
             } finally {
                 if (!stopped) timer = setTimeout(tick, REFRESH_INTERVAL);
             }
@@ -319,7 +341,6 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
             setLimits(Object.fromEntries(Object.entries(grant.rules.assets).map(([a, c]) => [a, toDraft(c)])));
             setAnyone(grant.rules.recipients === null);
             setList(grant.rules.recipients?.join('\n') ?? '');
-            setName(grant.name);
         }
         setAsset('CCD');
         go('limits');
@@ -337,102 +358,43 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                     <>
                         <section className="aw-hero">
                             <Robot />
-                            <h3>Give your agent a budget</h3>
-                            <p>Your agent asks to pay. You approve each payment here. Your keys stay in this wallet.</p>
+                            <h3>Your agent does the setup</h3>
+                            <p>Copy the instructions and paste them into the AI agent on this computer.</p>
                         </section>
-                        <label>
-                            Agent name
-                            <input value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
-                        </label>
-                        <label>
-                            Paying account
-                            <select value={payer} onChange={(e) => setPayer(e.target.value)}>
-                                {accounts.map((a) => (
-                                    <option value={a.address} key={a.address}>
-                                        {a.name ? `${a.name} · ${short(a.address)}` : short(a.address)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                        <small>Use a separate account that holds only what this agent may spend.</small>
                         {button(
-                            'Continue',
+                            copied || 'Copy instructions',
                             async () => {
-                                if (!name.trim()) throw new Error('Name your agent first.');
-                                await chrome.storage.session.set({ [draftKey]: { name: name.trim(), payer } });
-                                go('connect');
-                            },
-                            true
-                        )}
-                        {jump('Reconnect companion', 'pair')}
-                        {review && button('Open offline review', review)}
-                    </>
-                );
-            case 'connect':
-                return (
-                    <>
-                        <p>
-                            Install the companion and start it on this computer. Installing asks for this extension ID.
-                        </p>
-                        <section>
-                            <small>Extension ID</small>
-                            <code>{chrome.runtime.id}</code>
-                            <small>In the agent-companion folder</small>
-                            <code>
-                                node live.cjs install {chrome.runtime.id}
-                                {'\n'}node live.cjs start
-                            </code>
-                        </section>
-                        <section>
-                            <div className="aw-row">
-                                <strong>Agent instructions</strong>
-                                <Copy value={liveInstructions} />
-                            </div>
-                            <details>
-                                <summary>Read before copying</summary>
-                                <code>{liveInstructions}</code>
-                            </details>
-                        </section>
-                        {!grant && jump('Pair companion', 'pair', true)}
-                    </>
-                );
-            case 'pair':
-                if (!hostReady())
-                    return (
-                        <>
-                            <p>
-                                Chrome asks once for permission to talk to programs on this computer. The wallet reloads
-                                and returns to this step.
-                            </p>
-                            {button('Allow local connection', () => allowHost('live'), true)}
-                        </>
-                    );
-                return (
-                    <>
-                        <p>Enter the single-use code from the companion terminal. It expires in five minutes.</p>
-                        <label>
-                            Pairing code
-                            <input
-                                autoComplete="off"
-                                inputMode="numeric"
-                                maxLength={8}
-                                placeholder="8 digits"
-                                value={pin}
-                                onChange={(e) => setPin(e.target.value)}
-                            />
-                        </label>
-                        {button(
-                            'Pair',
-                            async () => {
-                                const next = await send('pair', { pin });
-                                setPin('');
-                                if (next.grant) go('home');
-                                else edit();
+                                try {
+                                    await navigator.clipboard.writeText(instructions);
+                                } catch {
+                                    throw new Error('Could not copy. Open the instructions below and copy them.');
+                                }
+                                setCopied('Copied. Copy again');
+                                if (!hostReady()) await allowHost('live');
                             },
                             true,
-                            !/^\d{8}$/.test(pin)
+                            !instructions
                         )}
-                        {jump('Connection guide', 'connect')}
+                        <section>
+                            <ol>
+                                <li>
+                                    Paste them into Claude Desktop (Code tab), ChatGPT Desktop, Antigravity or another
+                                    agent that can run commands.
+                                </li>
+                                <li>Let the agent finish. It may ask before it runs a command.</li>
+                                <li>Come back here and approve the connection.</li>
+                            </ol>
+                        </section>
+                        {!grant && copied && <small role="status">Waiting for your agent…</small>}
+                        <details>
+                            <summary>Read the instructions</summary>
+                            <code>{instructions}</code>
+                        </details>
+                        <small>
+                            Your agent can only ask to pay. You approve each payment here, and your keys stay in this
+                            wallet.
+                        </small>
+                        {review && button('Open offline review', review)}
                     </>
                 );
             case 'limits':
@@ -501,69 +463,81 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                                 <option value="0">Until revoked</option>
                             </select>
                         </label>
-                        {button(
-                            'Review permissions',
-                            () => {
-                                const assets = Object.fromEntries(
-                                    Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])
-                                );
-                                setRules({
-                                    assets,
-                                    recipients: anyone ? null : parseRecipients(list),
-                                    expires: Number(days) ? Date.now() + Number(days) * 86400000 : 0,
-                                });
-                                go('confirm');
-                            },
-                            true
-                        )}
+                        {button('Continue', reviewPermissions, true)}
                     </>
                 );
             case 'confirm':
                 return (
                     rules && (
                         <>
+                            {!usable && (
+                                <section className="aw-hero">
+                                    <Robot />
+                                    <h3>{name} wants to connect</h3>
+                                    <p>
+                                        It runs on this computer. It can ask to pay, and you approve each payment here.
+                                    </p>
+                                </section>
+                            )}
+                            {!usable && (
+                                <label>
+                                    Pay from
+                                    <select value={payer} onChange={(e) => setPayer(e.target.value)}>
+                                        {accounts.map((a) => (
+                                            <option value={a.address} key={a.address}>
+                                                {a.name ? `${a.name} · ${short(a.address)}` : short(a.address)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
                             <section>
                                 <Row title="Network">{isMainnet ? 'Mainnet · real funds' : 'Testnet'}</Row>
-                                <Row title="Payer">{short(grant?.payer ?? payer)}</Row>
+                                {usable && <Row title="Pays from">{short(grant.payer)}</Row>}
                                 {Object.entries(rules.assets).map(([a, c]) => (
-                                    <Row title={`${a} · per / day / lifetime`} key={a}>
-                                        {[c.per, c.daily, c.total].map((n) => fromUnits(n, c.decimals)).join(' / ')} ·{' '}
-                                        {c.count} per day
-                                    </Row>
+                                    <React.Fragment key={a}>
+                                        <Row title="Per payment, up to">
+                                            {fromUnits(c.per, c.decimals)} {a}
+                                        </Row>
+                                        <Row title="Per day, up to">
+                                            {fromUnits(c.daily, c.decimals)} {a} · {c.count} payments
+                                        </Row>
+                                        <Row title="In total, up to">
+                                            {fromUnits(c.total, c.decimals)} {a}
+                                        </Row>
+                                    </React.Fragment>
                                 ))}
                                 <Row title="Recipients">{rules.recipients?.map(short).join(', ') || 'Any account'}</Row>
-                                <Row title="Expires">
-                                    {rules.expires ? new Date(rules.expires).toLocaleString() : 'Until revoked'}
+                                <Row title="Access ends">
+                                    {rules.expires
+                                        ? new Date(rules.expires).toLocaleDateString()
+                                        : 'When you revoke it'}
                                 </Row>
-                                <small>Local MCP client. Compare it with the companion terminal.</small>
-                                <code>{state?.client}</code>
                             </section>
-                            <label className="aw-check">
-                                <input
-                                    type="checkbox"
-                                    checked={accepted}
-                                    onChange={(e) => accept(e.currentTarget.checked)}
-                                />
-                                The agent may ask. I approve every payment.
-                            </label>
+                            {!usable && taken && <small>This replaces the permissions this computer has now.</small>}
                             {button(
-                                'Save permissions',
+                                usable ? 'Save permissions' : 'Approve connection',
                                 async () => {
+                                    const { client: agent, epoch: fresh } =
+                                        usable && state ? state : await send('pair');
                                     await send('configure', {
+                                        epoch: fresh,
                                         profile: {
-                                            name: name.trim(),
-                                            payer: grant?.payer ?? payer,
+                                            name: usable ? grant.name : name,
+                                            payer: usable ? grant.payer : payer,
                                             network: network.genesisHash,
-                                            client: state?.client,
+                                            client: agent,
                                             rules,
                                         },
                                     });
                                     go('home');
                                 },
-                                true,
-                                !accepted
+                                true
                             )}
-                            {jump('Back', 'limits')}
+                            <div className="aw-grid">
+                                {jump('Change limits', 'limits')}
+                                {usable ? jump('Cancel', 'home') : button('Not now', close)}
+                            </div>
                         </>
                     )
                 );
@@ -571,10 +545,19 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                 if (!usable)
                     return (
                         <>
-                            <p role="alert">
-                                The companion is paired with an account on another network or in another wallet. Switch
-                                back to it, or revoke the connection.
+                            <p>
+                                {grant?.name} is connected to an account on another network or in another wallet. Switch
+                                back to it, or let the agent use this one instead.
                             </p>
+                            {button(
+                                `Use it on ${isMainnet ? 'Mainnet' : 'Testnet'}`,
+                                () => {
+                                    setName(grant?.name ?? '');
+                                    setTaken(true);
+                                    reviewPermissions();
+                                },
+                                true
+                            )}
                             {jump('Revoke access', 'revoke')}
                         </>
                     );
@@ -588,7 +571,7 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                             <h3>{grant.name}</h3>
                             <code>{grant.payer}</code>
                         </section>
-                        {offline && <p role="alert">Companion or network unavailable. Trying again.</p>}
+                        {offline && <p role="alert">{offline} Trying again.</p>}
                         {pending && button(`Review ${amountText(pending)}`, () => show(pending), true)}
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
@@ -604,7 +587,7 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                         <div className="aw-grid">
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
-                            {jump('Connection guide', 'connect')}
+                            {jump('Setup instructions', 'start')}
                             {jump('Revoke access', 'revoke')}
                         </div>
                         {grant.paused
@@ -629,6 +612,7 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                             key={selected.id}
                             order={selected}
                             payer={grant.payer}
+                            grant={grant}
                             send={send}
                             onBusy={(value) => {
                                 paying.current = value;
@@ -704,16 +688,18 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                 return (
                     <>
                         <p>
-                            Disconnect the agent. It cannot propose payments until you pair it again. Spending history
-                            stays on this computer. Payments already sent cannot be recalled.
+                            Disconnect the agent. It cannot ask for payments until you approve it again. Spending
+                            history stays on this computer. Payments already sent cannot be recalled.
                         </p>
                         {button(
                             'Revoke connection',
                             async () => {
                                 await send('revoke');
                                 setState(undefined);
-                                setLimits({ CCD: blank(6) });
+                                setLimits({ CCD: starter });
+                                setAnyone(true);
                                 setList('');
+                                setCopied('');
                                 go('start');
                             },
                             true
@@ -725,7 +711,10 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
                 return null;
         }
     }
-    const fallback = grant ? 'home' : 'start';
+    let fallback: View = 'start';
+    if (usable) fallback = 'home';
+    else if (view === 'limits') fallback = 'confirm';
+    else if (grant) fallback = 'home';
     const shut = () => {
         if (!paying.current) close();
     };
@@ -748,9 +737,9 @@ export default function LiveAgent({ accounts, current, close, review, resume }: 
             <h2 id="aw-heading">{views[view]}</h2>
             {body()}
             {error && <p role="alert">{error}</p>}
-            {view !== fallback && (
+            {view !== fallback && view !== 'confirm' && (
                 <button className="aw-return" type="button" disabled={busy} onClick={() => go(fallback)}>
-                    {grant ? 'Return to dashboard' : 'Return to setup'}
+                    {fallback === 'home' ? 'Return to dashboard' : 'Back'}
                 </button>
             )}
         </dialog>,

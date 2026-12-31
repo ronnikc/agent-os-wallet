@@ -2,49 +2,33 @@
 
 The Concordium Browser Wallet with the Agent Wallet, packaged as a separate test extension. It is not a Concordium release, it is not in the Chrome Web Store and it has not been audited.
 
--   `extension` is the browser wallet. Load it unpacked in Chrome.
--   `agent-companion` is the local MCP companion. It needs Node 22.16 or newer.
+## Install the wallet
 
-## Before you start
+1. Put this folder somewhere permanent. Chrome runs the wallet from here.
+2. Add a new profile in Chrome. The test wallet then stays apart from your main wallet.
+3. Open `chrome://extensions` and turn on **Developer mode** at the top right.
+4. Select **Load unpacked** and choose the `extension` folder. The card must say **Concordium Agent Wallet (test build)**.
+5. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
+6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus a few CCD for network fees.
 
--   Use a new Chrome profile and a new recovery phrase. Do not restore your main wallet.
--   Keep both folders in a permanent place. Moving them changes the extension ID and breaks the connection.
--   Run the Testnet round first. On Mainnet, fund the agent account with a small amount only.
+## Connect your agent
 
-## Install in Chrome
+1. In the wallet, select the robot icon and then **Copy instructions**.
+2. Paste them into the AI agent on this computer. It does the rest. It may ask before it runs a command.
+3. Open the wallet again and select **Approve connection**.
 
-1. Open `chrome://extensions` and turn on **Developer mode** at the top right.
-2. Select **Load unpacked** and choose the `extension` folder.
-3. Check that the card says **Concordium Agent Wallet (test build)**. Copy its ID.
-4. Select the puzzle icon in the toolbar and pin the wallet.
+The agent must be able to run commands on your computer. In Claude Desktop use the Code tab. Chats that run only in a browser cannot do it.
 
-Chrome does not update an unpacked extension. For a new version, replace the contents of the same folder and select the reload arrow on the card.
+Ask the agent for a payment, for example "Pay 1 CCD to MY_OTHER_ADDRESS". The request appears in the wallet and you select **Pay** or **Decline**.
 
-## Install the companion
+## Update
 
-Open a terminal in `agent-companion`. For another browser add `chromium`, `brave` or `edge` after the ID.
-
-```sh
-node live-verify.cjs
-node live.cjs install YOUR_EXTENSION_ID
-node live.cjs start
-```
-
-Leave the terminal open.
-
-## Pair and pay
-
-1. In the wallet, choose the network and create an identity and two accounts. Fund the second one. It pays for the agent.
-2. Select the robot icon, choose the paying account, allow the local connection and enter the code from the terminal.
-3. Set the limits and the accounts it may pay.
-4. Connect your agent with the command the installer printed.
-5. Ask the agent: "Call get_budget, then propose a payment of 1 CCD to MY_OTHER_ADDRESS for order test-1 with origin https://example.com."
-6. Approve it in the wallet, then ask for `payment_status`. Only `finalized` means paid.
+Chrome does not update an unpacked extension. Replace the contents of the same folder, select the reload arrow on the extension card, then copy and paste the instructions again.
 
 ## Stop and remove
 
-Ctrl+C stops the companion. **Revoke access** in the wallet disconnects the agent. To remove everything, move your funds out, select **Remove** on the extension card and delete `~/.concordium-agent-wallet` and both folders. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.
+**Pause agent** and **Revoke access** in the wallet take effect at once. To remove everything, move your funds out, select **Remove** on the extension card and ask your agent to remove the `concordium-agent-wallet` MCP server. Then restart the computer and delete `.concordium-agent-wallet` in your home folder and this folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.
 
 ## Not tested yet
 
-The build was tested in Chromium on Linux against a simulated node. No payment has been made on the real Testnet or Mainnet with it. The Windows and macOS installers have not been run.
+The build was tested in Chromium on Linux against a simulated node, with Claude Code as the agent. No payment has been made on the real Testnet or Mainnet with it. Setup has not been run on Windows or macOS, or with other agents.

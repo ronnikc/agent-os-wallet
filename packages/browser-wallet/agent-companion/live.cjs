@@ -1,8 +1,9 @@
-#!/usr/bin/env node
 // Companion for real payments on Mainnet or Testnet. Node 22.16 or newer, no dependencies.
-//   node live.cjs install <extension id> [chrome|chromium|brave|edge]
-//   node live.cjs start
-//   node live.cjs mcp            started by your agent
+// The build bundles this into one file, agent-companion.cjs. An agent runs it:
+//   node agent-companion.cjs setup --agent <name> --extension <id>
+//   node agent-companion.cjs wait              until the owner approves in the wallet
+//   node agent-companion.cjs call <tool> <json>
+// Agents start "mcp" and the browser starts the native host. Both start the service when needed.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -53,54 +54,39 @@ const tools = [
     ),
     byId('cancel_proposal', 'Withdraw a proposal that the owner has not approved yet.'),
 ];
-const launcher = path.join(os.homedir(), directory, process.platform === 'win32' ? 'agent-wallet.bat' : 'agent-wallet');
-const { start, main } = runtime({
-    directory,
-    pipeName: 'concordium-agent-wallet',
-    name,
-    description: 'Concordium agent wallet companion',
-    server: { name: 'concordium-agent-wallet', version: '0.1.0' },
-    instructions:
-        'Real payments. The owner approves each one in the Concordium wallet. Never ask for a seed phrase, passcode, private key or pairing code.',
-    banner: 'LIVE payments. Every payment needs your approval in the wallet.',
-    host: launcher,
-    tools,
-    service,
-});
-
+const hints = {
+    not_paired:
+        'Ask the owner to open the Concordium wallet in the browser, select the robot icon and approve the connection. Then try again.',
+    inactive: 'The owner paused the agent. It can be resumed in the wallet.',
+    expired: 'Access or this request has expired. The owner can renew access in the wallet with Edit limits.',
+    over_limit: 'This is above a limit set by the owner. Do not split the payment. The owner can edit the limits.',
+    recipient_blocked: 'The owner has not allowed this recipient.',
+    review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
+};
+const windows = process.platform === 'win32';
+const home = os.homedir();
+const launcher = path.join(home, directory, windows ? 'agent-wallet.bat' : 'agent-wallet');
 const hostFolders = {
-    linux: {
-        chrome: '.config/google-chrome',
-        chromium: '.config/chromium',
-        brave: '.config/BraveSoftware/Brave-Browser',
-        edge: '.config/microsoft-edge',
-    },
-    darwin: {
-        chrome: 'Library/Application Support/Google/Chrome',
-        chromium: 'Library/Application Support/Chromium',
-        brave: 'Library/Application Support/BraveSoftware/Brave-Browser',
-        edge: 'Library/Application Support/Microsoft Edge',
-    },
+    linux: [
+        '.config/google-chrome',
+        '.config/chromium',
+        '.config/BraveSoftware/Brave-Browser',
+        '.config/microsoft-edge',
+    ],
+    darwin: ['Google/Chrome', 'Chromium', 'BraveSoftware/Brave-Browser', 'Microsoft Edge'].map(
+        (f) => 'Library/Application Support/' + f
+    ),
 };
-const registryKeys = {
-    chrome: 'Google\\Chrome',
-    chromium: 'Chromium',
-    brave: 'BraveSoftware\\Brave-Browser',
-    edge: 'Microsoft\\Edge',
-};
-/** Register the native host for one extension ID. Browsers do not inherit a shell PATH, so pin this Node. */
-function install(id, browser = 'chrome') {
-    requireThat(/^[a-p]{32}$/.test(id), 'invalid_extension_id');
-    requireThat(Object.hasOwn(registryKeys, browser), 'unknown_browser');
-    const home = path.dirname(launcher);
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const windows = process.platform === 'win32';
+const registryKeys = ['Google\\Chrome', 'Chromium', 'BraveSoftware\\Brave-Browser', 'Microsoft\\Edge'];
+
+/** Let the installed browsers start this file for one extension ID. They do not inherit a shell PATH, so pin this Node. */
+function registerBrowsers(id, entry) {
     const quote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
     fs.writeFileSync(
         launcher,
         windows
-            ? `@echo off\r\n"${process.execPath}" "${__filename}" %*\r\n`
-            : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(__filename)} "$@"\n`,
+            ? `@echo off\r\n"${process.execPath}" "${entry}" %*\r\n`
+            : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(entry)} "$@"\n`,
         { mode: 0o700 }
     );
     fs.chmodSync(launcher, 0o700);
@@ -115,49 +101,202 @@ function install(id, browser = 'chrome') {
         null,
         2
     );
-    let file = path.join(home, name + '.json');
     if (windows) {
+        const file = path.join(path.dirname(launcher), name + '.json');
         fs.writeFileSync(file, manifest);
-        const key = `HKCU\\Software\\${registryKeys[browser]}\\NativeMessagingHosts\\${name}`;
-        const result = spawnSync('reg', ['add', key, '/ve', '/t', 'REG_SZ', '/d', file, '/f']);
-        requireThat(result.status === 0, 'registry_write_failed');
-    } else {
-        const folder = hostFolders[process.platform]?.[browser];
-        requireThat(folder, 'unsupported_platform');
-        const hosts = path.join(os.homedir(), folder, 'NativeMessagingHosts');
-        fs.mkdirSync(hosts, { recursive: true });
-        file = path.join(hosts, name + '.json');
-        fs.writeFileSync(file, manifest);
+        for (const key of registryKeys) {
+            const target = `HKCU\\Software\\${key}\\NativeMessagingHosts\\${name}`;
+            const result = spawnSync('reg', ['add', target, '/ve', '/t', 'REG_SZ', '/d', file, '/f']);
+            requireThat(result.status === 0, 'registry_write_failed');
+        }
+        return;
     }
-    console.log(`Installed for ${browser}: ${file}`);
-    console.log('\nStart the companion and keep it running:\n');
-    console.log(`  node "${__filename}" start`);
-    console.log('\nConnect your agent. Claude Code:\n');
-    console.log(`  claude mcp add concordium-agent-wallet -- node "${__filename}" mcp`);
-    console.log('\nAny other MCP client with stdio support:\n');
-    console.log(
-        JSON.stringify(
-            { mcpServers: { 'concordium-agent-wallet': { command: process.execPath, args: [__filename, 'mcp'] } } },
-            null,
-            2
-        )
-    );
+    const folders = hostFolders[process.platform];
+    requireThat(folders, 'unsupported_platform');
+    const found = folders.filter((f) => fs.existsSync(path.join(home, f)));
+    for (const folder of found.length ? found : folders.slice(0, 1)) {
+        const hosts = path.join(home, folder, 'NativeMessagingHosts');
+        fs.mkdirSync(hosts, { recursive: true });
+        fs.writeFileSync(path.join(hosts, name + '.json'), manifest);
+    }
 }
-module.exports = { start, tools };
-if (require.main === module) {
-    const [mode, ...rest] = process.argv.slice(2);
+
+const server = 'concordium-agent-wallet';
+/** Change a settings file of another program. Keep everything else in it, and keep a copy of the original. */
+function change(file, edit) {
+    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const after = edit(before);
+    if (after === before) return file;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (before) fs.copyFileSync(file, file + '.before-concordium');
+    fs.writeFileSync(file, after);
+    return file;
+}
+const jsonFile = (file, command) =>
+    change(file, (text) => {
+        let settings;
+        try {
+            settings = JSON.parse(text.trim() || '{}');
+        } catch {
+            throw new Error('unreadable_agent_settings');
+        }
+        const known = (v) => v && typeof v === 'object' && !Array.isArray(v);
+        requireThat(known(settings) && known(settings.mcpServers ?? {}), 'unreadable_agent_settings');
+        settings.mcpServers = { ...settings.mcpServers, [server]: command };
+        return JSON.stringify(settings, null, 2) + '\n';
+    });
+const tomlFile = (file, { command, args }) =>
+    change(file, (text) => {
+        // A JSON string is also a valid TOML basic string.
+        const table = `[mcp_servers.${server}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+        const lines = text.split('\n');
+        const at = lines.findIndex((l) => l.trim() === `[mcp_servers.${server}]`);
+        if (at < 0) return (text.trim() ? text.trimEnd() + '\n\n' : '') + table;
+        const rest = lines.slice(at + 1).findIndex((l) => l.trimStart().startsWith('['));
+        const tail = rest < 0 ? '' : '\n' + lines.slice(at + 1 + rest).join('\n');
+        return lines.slice(0, at).concat('').join('\n') + table + tail;
+    });
+const existing = (...files) => files.filter((f) => fs.existsSync(path.dirname(f)));
+function claudeDesktop() {
+    const file = 'claude_desktop_config.json';
+    if (process.platform === 'darwin') return [path.join(home, 'Library/Application Support/Claude', file)];
+    if (!windows) return [path.join(home, '.config/Claude', file)];
+    // The Store package of Claude sees its own copy of the roaming folder.
+    const packages = path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData/Local'), 'Packages');
+    const store = (fs.existsSync(packages) ? fs.readdirSync(packages) : [])
+        .filter((f) => f.startsWith('Claude_'))
+        .map((f) => path.join(packages, f, 'LocalCache/Roaming/Claude', file));
+    return [
+        path.join(process.env.APPDATA || path.join(home, 'AppData/Roaming'), 'Claude', file),
+        ...existing(...store),
+    ];
+}
+function claudeCode({ command, args }) {
+    const run = (list) =>
+        windows
+            ? spawnSync(['claude', ...list].map((a) => `"${a}"`).join(' '), { shell: true, encoding: 'utf8' })
+            : spawnSync('claude', list, { encoding: 'utf8' });
+    run(['mcp', 'remove', '--scope', 'user', server]);
+    requireThat(
+        run(['mcp', 'add', '--scope', 'user', server, '--', command, ...args]).status === 0,
+        'claude_not_found'
+    );
+    return ['Claude Code user settings'];
+}
+const codexHome = () => process.env.CODEX_HOME || path.join(home, '.codex');
+const agents = {
+    'claude-desktop': ['Claude', (c) => claudeDesktop().map((f) => jsonFile(f, c))],
+    'claude-code': ['Claude Code', claudeCode],
+    chatgpt: ['ChatGPT', (c) => [tomlFile(path.join(codexHome(), 'config.toml'), c)]],
+    codex: ['Codex', (c) => [tomlFile(path.join(codexHome(), 'config.toml'), c)]],
+    antigravity: [
+        'Antigravity',
+        (c) =>
+            [
+                path.join(home, '.gemini/config/mcp_config.json'),
+                ...existing(path.join(home, '.gemini/antigravity/mcp_config.json')),
+            ].map((f) => jsonFile(f, c)),
+    ],
+    cursor: ['Cursor', (c) => [jsonFile(path.join(home, '.cursor/mcp.json'), c)]],
+    other: ['Local agent', () => []],
+};
+
+async function cli(source) {
     const [major, minor] = process.versions.node.split('.').map(Number);
     if (major < 22 || (major === 22 && minor < 16)) {
         console.error('Node 22.16 or newer is required. This is ' + process.version + '.');
         process.exitCode = 1;
-    } else if (!mode || mode === 'help') {
-        console.log('Usage: node live.cjs install <extension id> [chrome|chromium|brave|edge] | start | mcp');
-    } else {
-        Promise.resolve()
-            .then(() => (mode === 'install' ? install(...rest) : main(mode, ...rest)))
-            .catch((e) => {
-                console.error(/^[a-z_]{1,48}$/.test(e.message) ? e.message : 'companion_unavailable');
-                process.exitCode = 1;
-            });
+        return;
+    }
+    // The bundle installs itself in the home folder, so the download can be deleted. A checkout runs in place.
+    const bundled = !fs.existsSync(path.join(path.dirname(source), 'live-service.cjs'));
+    const entry = bundled ? path.join(home, directory, 'agent-companion.cjs') : source;
+    const { main, call, connect } = runtime({
+        directory,
+        pipeName: server,
+        name,
+        description: 'Concordium agent wallet companion',
+        server: { name: server, version: '0.2.0' },
+        instructions:
+            'Real payments. The owner approves each one in the Concordium wallet. Never ask for a seed phrase, passcode or private key.',
+        banner: 'LIVE payments. Every payment needs your approval in the wallet.',
+        host: launcher,
+        tools,
+        service,
+        entry,
+        hints,
+    });
+    const [mode, ...rest] = process.argv.slice(2);
+
+    async function setup() {
+        const options = Object.fromEntries(
+            rest.flatMap((v, i) => (v.startsWith('--') ? [[v.slice(2), rest[i + 1]]] : []))
+        );
+        const id = options.extension;
+        requireThat(typeof id === 'string' && /^[a-p]{32}$/.test(id), 'invalid_extension_id');
+        requireThat(Object.hasOwn(agents, options.agent ?? ''), 'unknown_agent');
+        const [label, register] = agents[options.agent];
+        fs.mkdirSync(path.dirname(launcher), { recursive: true, mode: 0o700 });
+        // Replace a running service of an earlier version.
+        await connect({ role: 'agent', op: 'shutdown', args: {} }).catch(() => undefined);
+        if (bundled && path.resolve(source) !== entry) fs.copyFileSync(source, entry);
+        registerBrowsers(id, entry);
+        const command = { command: process.execPath, args: [entry, 'mcp'] };
+        let changed = [];
+        let manual = options.agent === 'other';
+        try {
+            changed = register(command);
+        } catch (e) {
+            manual = true;
+            console.log(`Could not change the settings of ${label} (${e.message}). Add the server by hand.`);
+        }
+        const { result, error } = await call({ role: 'agent', op: 'connect', args: { app: label } });
+        requireThat(!error, error);
+        console.log(`Installed: ${entry}`);
+        for (const file of changed) console.log(`Added the MCP server "${server}" to: ${file}`);
+        if (manual) console.log('MCP settings:\n' + JSON.stringify({ mcpServers: { [server]: command } }, null, 2));
+        console.log(
+            result.connected
+                ? 'The wallet is already connected.'
+                : 'Next: the owner opens the wallet, selects the robot icon and approves the connection.'
+        );
+        console.log(`Then run: "${process.execPath}" "${entry}" wait`);
+    }
+    async function wait() {
+        // Shorter than the command time limit of common agents.
+        for (const end = Date.now() + 90000; Date.now() < end; ) {
+            const { result, error } = await call({ role: 'agent', op: 'get_budget', args: {} });
+            if (result) {
+                console.log('Connected.\n' + JSON.stringify(result, null, 2));
+                return;
+            }
+            requireThat(error === 'not_paired', error);
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+        console.log('Still waiting for the owner to approve in the wallet. Run this command again.');
+        process.exitCode = 2;
+    }
+    async function tool() {
+        requireThat(
+            tools.some((t) => t.name === rest[0]),
+            'unknown_tool'
+        );
+        const { result, error } = await call({ role: 'agent', op: rest[0], args: JSON.parse(rest[1] || '{}') });
+        console.log(JSON.stringify(error ? { error, hint: hints[error] } : result, null, 2));
+        if (error) process.exitCode = 1;
+    }
+    if (!mode || mode === 'help') {
+        console.log(
+            `Usage: setup --agent <${Object.keys(agents).join('|')}> --extension <id> | wait | call <tool> <json> | mcp`
+        );
+        return;
+    }
+    const commands = { setup, wait, call: tool };
+    try {
+        await (Object.hasOwn(commands, mode) ? commands[mode]() : main(mode, ...rest));
+    } catch (e) {
+        console.error(/^[a-z_]{1,48}$/.test(e.message) ? e.message : 'companion_unavailable');
+        process.exitCode = 1;
     }
 }
+module.exports = { cli, tools };

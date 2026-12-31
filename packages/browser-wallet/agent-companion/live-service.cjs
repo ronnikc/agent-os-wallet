@@ -1,10 +1,12 @@
 // Live companion. It has no key, no signing code and no network access. The wallet window signs
 // one order at a time after the owner approves it, and reports the outcome that it read on chain.
-const { randomBytes, createHash, randomInt, timingSafeEqual } = require('node:crypto');
+const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
 const { requireThat, fields, units } = require('./policy.cjs');
 const policy = require('./live-policy.cjs');
 const hash = (value) => createHash('sha256').update(value).digest();
-const same = (a, b) => typeof a === 'string' && typeof b === 'string' && timingSafeEqual(hash(a), hash(b));
+/** Only a hash of the wallet credential is stored. */
+const holds = (auth, stored) =>
+    typeof auth === 'string' && Boolean(stored) && timingSafeEqual(hash(auth), Buffer.from(stored, 'hex'));
 const unresolved = ['pending', 'approved', 'submitted'];
 const forAgent = (o) => ({
     id: o.id,
@@ -22,11 +24,7 @@ const forAgent = (o) => ({
 });
 function service({ load, save, client, now = Date.now }) {
     const state = load() || policy.empty();
-    const pin = String(randomInt(10000000, 100000000));
-    const deadline = now() + 300000;
-    let authority,
-        tries = 0,
-        locked = false;
+    let locked = false;
     function commit() {
         state.last = Math.max(now(), state.last);
         // Never continue on a partially committed reservation.
@@ -37,7 +35,6 @@ function service({ load, save, client, now = Date.now }) {
             throw new Error('storage_failure');
         }
     }
-    policy.stop(state);
     commit();
     function snapshot() {
         const own = Object.values(state.orders)
@@ -84,8 +81,23 @@ function service({ load, save, client, now = Date.now }) {
         requireThat(o && policy.isOwn(state, o), 'not_found');
         return o;
     }
+    /** The owner sees this request in the wallet. The name is a claim made by the agent. */
+    function request(app) {
+        state.app = app;
+        if (!state.grant) state.requested = app;
+        commit();
+    }
     function agent(op, args, time) {
-        requireThat(authority && state.grant, 'not_paired');
+        if (op === 'connect') {
+            fields(args, ['app']);
+            requireThat(typeof args.app === 'string' && /^[A-Za-z0-9 .-]{1,40}$/.test(args.app), 'invalid_name');
+            request(args.app);
+            return { connected: Boolean(state.authority && state.grant) };
+        }
+        if (!state.authority || !state.grant) {
+            if (op === 'get_budget') request(state.app || 'Local agent');
+            throw new Error('not_paired');
+        }
         if (op === 'get_budget') {
             fields(args, []);
             return budget();
@@ -103,6 +115,10 @@ function service({ load, save, client, now = Date.now }) {
             commit();
         } else requireThat(op === 'payment_status', 'unknown_method');
         return forAgent(o);
+    }
+    function disconnect() {
+        policy.stop(state);
+        Object.assign(state, { grant: null, authority: null, requested: null });
     }
     function wallet(op, args, time) {
         if (op === 'status') return;
@@ -165,8 +181,7 @@ function service({ load, save, client, now = Date.now }) {
             }
             case 'revoke':
                 fields(input, []);
-                policy.stop(state);
-                state.grant = null;
+                disconnect();
                 break;
             default:
                 throw new Error('unknown_method');
@@ -180,14 +195,19 @@ function service({ load, save, client, now = Date.now }) {
             if (o.status === 'pending' && o.expires <= time) o.status = 'expired';
         if (role === 'agent') return agent(op, args, time);
         requireThat(role === 'wallet', 'unpaired');
+        if (op === 'hello') return { client, requested: state.requested || null, connected: Boolean(state.authority) };
         if (op === 'pair') {
-            requireThat(!authority && time < deadline && tries < 5, 'start_again');
-            tries += 1;
-            requireThat(same(pin, args.pin), 'invalid_code');
-            authority = randomBytes(32).toString('hex');
-            return { auth: authority, ...snapshot() };
+            // The latest wallet wins and the earlier permissions end. The wallet compares the permissions
+            // with its own copy, so a program that pairs here cannot widen what the owner agreed to.
+            fields(args, []);
+            const { requested } = state;
+            disconnect();
+            const key = randomBytes(32).toString('hex');
+            Object.assign(state, { requested, authority: hash(key).toString('hex') });
+            commit();
+            return { auth: key, ...snapshot() };
         }
-        requireThat(same(auth, authority), 'unpaired');
+        requireThat(holds(auth, state.authority), 'unpaired');
         // Work on a copy. A refused request must not leave a half-applied policy or reservation behind.
         const before = structuredClone(state);
         try {
@@ -197,10 +217,7 @@ function service({ load, save, client, now = Date.now }) {
             throw e;
         }
         commit();
-        if (op === 'revoke') {
-            authority = undefined;
-            return { revoked: true };
-        }
+        if (op === 'revoke') return { revoked: true };
         return snapshot();
     }
     let queue = Promise.resolve();
@@ -209,6 +226,6 @@ function service({ load, save, client, now = Date.now }) {
         queue = next.catch(() => {});
         return next;
     }
-    return { dispatch, pin };
+    return { dispatch };
 }
 module.exports = { service };

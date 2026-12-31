@@ -61,7 +61,6 @@ export default function AgentEntry() {
                     current={current.address}
                     accounts={confirmed.map((c) => ({ address: c.address, name: c.credName }))}
                     close={close}
-                    resume={resume}
                     review={canReview ? () => setOpen('review') : undefined}
                 />
             )}

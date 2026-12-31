@@ -9,26 +9,25 @@ They use different directories, native hosts and journals. Simulated and real sp
 
 ## Live payments
 
-You need Node 22.16 or newer. There is nothing else to install.
+The owner does two things: paste one message into the agent and approve the connection in the wallet.
 
-1.  Load the wallet in Chrome from `chrome://extensions` with Developer mode and **Load unpacked**. Restore or create your wallet.
-2.  Create a second account for the agent and fund it with only what it may spend, plus CCD for network fees.
-3.  Copy the extension ID, then run this in the `agent-companion` folder. Add `chromium`, `brave` or `edge` after the ID for another browser.
+1.  Load the wallet in Chrome, create a second account for the agent and fund it with only what it may spend, plus CCD for network fees.
+2.  Select the robot icon, then **Copy instructions**, and paste them into an agent that can run commands on this computer.
+3.  The agent downloads `agent-companion.cjs`, compares its checksum with the one in the instructions and runs `setup`. It needs Node 22.16 or newer and nothing else.
+4.  Open the wallet again, check the account and the limits, and select **Approve connection**.
 
-    ```sh
-    node live.cjs install YOUR_EXTENSION_ID
-    node live.cjs start
-    ```
+The wallet computes the checksum from the copy of the companion in its own package, so the instructions always match the build. The download address is set in `live.ts` and must serve the file that `package.cjs` writes.
 
-4.  In the wallet, select the robot icon, name the agent, choose the paying account and pair with the code from the terminal. Chrome asks once for permission to talk to local programs.
-5.  Set limits per payment, per day and in total. Choose which accounts may be paid. Zero blocks spending.
-6.  Connect the agent. For Claude Code:
+### Commands
 
-    ```sh
-    claude mcp add concordium-agent-wallet -- node "/absolute/path/to/agent-companion/live.cjs" mcp
-    ```
+| Command                             | Purpose                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `setup --agent NAME --extension ID` | Install in `~/.concordium-agent-wallet`, register with the installed browsers, add the MCP server |
+| `wait`                              | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again        |
+| `call TOOL JSON`                    | Use a tool without MCP, for example until the agent has been restarted                            |
+| `mcp`                               | MCP server over stdio. The agent starts it                                                        |
 
-    The installer prints this command and a JSON configuration for other clients with your paths filled in.
+`NAME` is `claude-desktop`, `claude-code`, `chatgpt`, `codex`, `antigravity`, `cursor` or `other`. `other` prints the MCP settings instead of writing them. Existing settings are kept and the original file is copied to `*.before-concordium` first. The service starts by itself when the agent or the wallet needs it and keeps running in the background.
 
 Start on Testnet. On Mainnet, make the first payment a small one to an account you control.
 
@@ -48,7 +47,8 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 -   The wallet builds the transaction from the order on screen. The agent cannot supply a payload, a memo or a contract call.
 -   The amount is reserved before signing and the transaction hash is stored before it is broadcast. After a lost connection the wallet reads the result from the chain and never sends again.
 -   Only finalized chain data marks a payment as paid. A reservation is returned only when the chain rejected the transaction, or when finalized time is past its expiry and it is absent.
--   A restart pauses the agent, cancels open proposals and requires a new pairing code.
+-   The wallet keeps its own copy of the approved permissions. It refuses to work with a companion that reports others, and checks amount, asset and recipient again before it signs.
+-   Any program that runs as you can ask to connect, and picks its own name. It gets nothing until you approve it. A new connection ends the earlier permissions.
 
 ### Limits of this version
 
@@ -56,13 +56,13 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 -   The merchant origin is a claim made by the agent. The wallet shows it but cannot verify it. Check the recipient address.
 -   Payments are plain transfers. This version does not settle x402 invoices with a merchant.
 -   It does not register an agent in the CIS-8004 registry or bind a payer to it.
--   Limits are enforced by the companion for your operating system user. They do not protect against malware running as that user. Your approval in the wallet does.
+-   Daily and lifetime limits are counted by the companion for your operating system user. They do not protect against malware running as that user. Your approval in the wallet does.
 
 Run `node live-verify.cjs` to check the companion.
 
 ### Package a test build
 
-From the browser-wallet package run `yarn build:prod && node agent-companion/package.cjs OUTPUT_DIRECTORY`. The result has its own name and icon, both programs and the [install guide](INSTALL.md).
+From the browser-wallet package run `yarn build:prod && node agent-companion/package.cjs OUTPUT_DIRECTORY`. The result has its own name, icon and fixed extension ID, and the [install guide](INSTALL.md). It asks for the native messaging permission at install time. The companion is written next to it under the name used for the download.
 
 ## Local Agent Wallet review
 
@@ -107,7 +107,7 @@ node local.cjs start
 2. Configure a trusted local stdio MCP client. The wallet copy button supplies setup instructions. Enter the single-use code from the service terminal only in the wallet within five minutes. Check that the client DID printed there matches the wallet before granting access. The code must never enter a prompt. Pairing requests Chrome's optional native messaging permission.
 3. Set separate per-payment, UTC day, lifetime and count limits. Zero blocks spending. Select manual approval or allow automatic sessions. Review merchant scope. Add simulated funds separately for each asset. For automatic mode, activate **While you’re away** with finite per-asset spending caps. “Until revoked” removes the time cutoff only.
 4. Use **Try a payment** or ask the client to propose one. Refresh the wallet inbox to review a pending payment. A proposal expires after two minutes. Try declining, retrying and cancelling. **Pause and stop signing** stops the companion grant. Starting it again needs review. Revoke disconnects it. To pair again stop the local service and restart it.
-5. Ctrl+C stops the companion independently of the browser. Closing the popup or Chrome leaves an already authorized session running until its limits or deadline. Restart pauses the grant, invalidates the control credential and discards automatic authority. Use a new code and reauthorize. A hard crash can leave a Unix socket file. Verify the old process is gone before removing a stale socket. Never delete the journal to clear a pending payment.
+5. Ctrl+C stops the companion independently of the browser. Closing the popup or Chrome leaves an already authorized session running until its limits or deadline. Restart pauses the grant, invalidates the control credential and discards automatic authority. Use a new code and reauthorize. A Unix socket left by a crash is replaced on the next start. Never delete the journal to clear a pending payment.
 
 Example client configuration, with absolute paths adjusted for the installation
 

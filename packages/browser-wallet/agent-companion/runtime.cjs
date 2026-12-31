@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { requireThat } = require('./policy.cjs');
 const windows = process.platform === 'win32';
 const limit = 32768;
@@ -30,6 +31,8 @@ function runtime({
     tools,
     service,
     host,
+    entry,
+    hints = {},
 }) {
     const home = path.join(os.homedir(), directory);
     const pipe = windows
@@ -48,12 +51,17 @@ function runtime({
     function journal() {
         const { DatabaseSync } = require('node:sqlite');
         const db = new DatabaseSync(path.join(home, 'orders.sqlite'));
+        // Hold the file for the life of this process. A second service must never become a second writer.
         db.exec(
-            'PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, value TEXT NOT NULL)'
+            'PRAGMA busy_timeout=2000; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, value TEXT NOT NULL)'
         );
         const read = db.prepare('SELECT value FROM journal WHERE id=1');
         const write = db.prepare('INSERT OR REPLACE INTO journal VALUES (1,?)');
-        return { load: () => JSON.parse(read.get()?.value || 'null'), save: (s) => write.run(JSON.stringify(s)) };
+        return {
+            exclusive: true,
+            load: () => JSON.parse(read.get()?.value || 'null'),
+            save: (s) => write.run(JSON.stringify(s)),
+        };
     }
     function start(open = journal) {
         if (!windows) process.umask(0o077);
@@ -68,21 +76,25 @@ function runtime({
             fs.writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
         }
         const { publicKey, did } = identity();
+        let store;
+        try {
+            store = open();
+        } catch {
+            throw new Error('already_running');
+        }
+        // Only the holder of the journal gets here, so a socket left by a crash belongs to nobody.
+        if (store.exclusive && !windows) fs.rmSync(pipe, { force: true });
         const server = net.createServer();
         server.on('error', () => {
             console.error('Local service unavailable or already running.');
             process.exitCode = 1;
         });
-        // Bind before opening the journal. A second service must never become a second writer.
         server.listen(pipe, () => {
             const shutdown = () => server.close(() => process.exit(0));
             process.once('SIGTERM', shutdown);
             process.once('SIGINT', shutdown);
-            const app = service({
-                client: did,
-                ...open(),
-            });
-            console.error(banner + ' Enter this once in the wallet within five minutes: ' + app.pin);
+            const app = service({ client: did, load: store.load, save: store.save });
+            console.error(banner + (app.pin ? ' Enter this once in the wallet within five minutes: ' + app.pin : ''));
             console.error('Local MCP client: ' + did);
             console.error('Press Ctrl+C to stop all sessions.');
             server.on('connection', (socket) => {
@@ -115,6 +127,11 @@ function runtime({
                                 'invalid_client'
                             );
                         }
+                        // Lets a new version replace a running one. State is already on disk.
+                        if (entry && request.role === 'agent' && request.op === 'shutdown') {
+                            socket.end(JSON.stringify({ result: {} }), shutdown);
+                            return;
+                        }
                         const result = await app.dispatch(request);
                         socket.end(JSON.stringify({ result }));
                     } catch (e) {
@@ -124,7 +141,7 @@ function runtime({
             });
         });
     }
-    function call(request) {
+    function connect(request) {
         return new Promise((resolve, reject) => {
             const socket = net.connect(pipe);
             socket.setEncoding('utf8');
@@ -164,6 +181,31 @@ function runtime({
                 }
             });
         });
+    }
+    /** Start the service when nothing answers. It outlives the agent and the browser that needed it. */
+    async function call(request) {
+        const offline = (e) => ['ENOENT', 'ECONNREFUSED'].includes(e.code);
+        try {
+            return await connect(request);
+        } catch (e) {
+            if (!entry || !offline(e)) throw e;
+        }
+        const log = fs.openSync(path.join(home, 'companion.log'), 'a', 0o600);
+        spawn(process.execPath, [entry, 'start'], {
+            cwd: home,
+            detached: true,
+            stdio: ['ignore', 'ignore', log],
+            windowsHide: true,
+        }).unref();
+        fs.closeSync(log);
+        for (let i = 0; ; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            try {
+                return await connect(request);
+            } catch (e) {
+                if (i >= 80 || !offline(e)) throw e;
+            }
+        }
     }
     async function mcp() {
         let active = false,
@@ -206,7 +248,9 @@ function runtime({
                     const { result, error } = await call({ role: 'agent', op: params.name, args: params.arguments });
                     return ok({
                         isError: Boolean(error),
-                        content: [{ type: 'text', text: JSON.stringify(error ? { error } : result) }],
+                        content: [
+                            { type: 'text', text: JSON.stringify(error ? { error, hint: hints[error] } : result) },
+                        ],
                     });
                 } catch {
                     return ok({ isError: true, content: [{ type: 'text', text: 'Local companion unavailable' }] });
@@ -286,6 +330,6 @@ function runtime({
             process.exitCode = 1;
         });
     }
-    return { start, main, run };
+    return { start, main, run, call, connect, home };
 }
 module.exports = { runtime };

@@ -4,6 +4,9 @@ import path from 'path';
 import { AccountAddress, AccountTransactionType, CcdAmount, ConcordiumGRPCClient } from '@concordium/web-sdk';
 import { parseTokenUpdatePayload } from '@concordium/web-sdk/plt';
 import {
+    agentInstructions,
+    callCompanion,
+    LiveGrant,
     LiveOrder,
     parseRecipients,
     paymentTransaction,
@@ -33,6 +36,7 @@ const order: LiveOrder = {
     created: now,
     expires: now + 600000,
 };
+const caps = { decimals: 6, per: '3000000', daily: '5000000', total: '9000000', count: 5 };
 const fee = CcdAmount.fromMicroCcd(500000);
 const node = (overrides: Record<string, unknown> = {}) =>
     ({
@@ -46,6 +50,14 @@ const node = (overrides: Record<string, unknown> = {}) =>
     } as unknown as ConcordiumGRPCClient);
 const missing = async () => {
     throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
+};
+
+const grant: LiveGrant = {
+    name: 'Claude',
+    payer,
+    network: mainnet.genesisHash,
+    client: 'did:key:z',
+    rules: { assets: { CCD: { ...caps }, EURX: { ...caps, decimals: 2 } }, recipients: [shop], expires: 0 },
 };
 
 describe('live agent payments', () => {
@@ -75,7 +87,7 @@ describe('live agent payments', () => {
 
     test('preflight refuses another network, payer, token precision or an unaffordable payment', async () => {
         const check = (change: Partial<LiveOrder> = {}, client = node(), genesis = mainnet.genesisHash) =>
-            preflight(client, genesis, payer, { ...order, ...change }, fee);
+            preflight(client, genesis, payer, { ...order, ...change }, fee, grant);
         await expect(check()).resolves.toBeUndefined();
         await expect(check({}, node(), testnet.genesisHash)).rejects.toThrow('another network');
         await expect(
@@ -88,9 +100,15 @@ describe('live agent payments', () => {
         await expect(check({ decimals: 2 })).rejects.toThrow('precision');
         await expect(check({ amount: '1500001' })).rejects.toThrow('Insufficient CCD');
         await expect(check({ amount: '1500000' })).resolves.toBeUndefined();
-        await expect(check({ asset: 'EURX', decimals: 6 })).rejects.toThrow('does not hold');
+        await expect(check({ asset: 'EURX', decimals: 6 })).rejects.toThrow('above the limit');
         await expect(check({ asset: 'EURX', decimals: 2, amount: '501' })).rejects.toThrow('token balance');
-        await expect(check({ asset: 'OTHER', decimals: 2 })).rejects.toThrow('does not hold');
+        await expect(check({ asset: 'OTHER', decimals: 2 })).rejects.toThrow('above the limit');
+        await expect(check({ asset: 'constructor' })).rejects.toThrow('above the limit');
+        await expect(check({ amount: '3000001' })).rejects.toThrow('above the limit');
+        const other = AccountAddress.fromBuffer(new Uint8Array(32).fill(7).buffer).address;
+        await expect(check({ payTo: other })).rejects.toThrow('not allowed');
+        const ended = { ...grant, rules: { ...grant.rules, expires: now - 1 } };
+        await expect(preflight(node(), mainnet.genesisHash, payer, order, fee, ended)).rejects.toThrow('has ended');
         await expect(check({}, node({ getAccountInfo: missing }))).rejects.toThrow('recipient');
     });
 
@@ -173,6 +191,59 @@ describe('live agent payments', () => {
             })
         ).rejects.toThrow('refused');
         expect(events).toHaveLength(2);
+    });
+
+    test('the wallet refuses permissions that it did not approve itself', async () => {
+        const { chrome } = global as unknown as { chrome: unknown };
+        let stored: Record<string, unknown> = {};
+        let reported: LiveGrant | null = null;
+        Object.assign(global, {
+            chrome: {
+                storage: {
+                    local: {
+                        get: async () => stored,
+                        set: async (v: Record<string, unknown>) => {
+                            stored = { ...stored, ...v };
+                        },
+                        remove: async () => {
+                            stored = {};
+                        },
+                    },
+                },
+                runtime: {
+                    sendNativeMessage: async (_: string, { op, auth }: { op: string; auth?: string }) => {
+                        if (op !== 'pair' && auth !== 'key') return { error: 'unpaired' };
+                        return { result: { ...(op === 'pair' ? { auth: 'key' } : {}), grant: reported, orders: [] } };
+                    },
+                },
+            },
+        });
+        try {
+            await expect(callCompanion('status')).rejects.toThrow('Connect your agent');
+            expect(await callCompanion('pair')).not.toHaveProperty('auth');
+            reported = { ...grant, paused: false };
+            await expect(callCompanion('status')).rejects.toThrow('changed outside');
+            await callCompanion('configure', { profile: grant });
+            await expect(callCompanion('status')).resolves.toMatchObject({ grant: { name: 'Claude' } });
+            // Chrome storage sorts keys. That is not a change.
+            reported = Object.fromEntries(Object.entries(grant).reverse()) as LiveGrant;
+            await expect(callCompanion('status')).resolves.toBeDefined();
+            reported = { ...grant, paused: true };
+            await expect(callCompanion('status')).resolves.toBeDefined();
+            reported = { ...grant, rules: { ...grant.rules, recipients: null } };
+            await expect(callCompanion('status')).rejects.toThrow('changed outside');
+            await callCompanion('revoke');
+            await expect(callCompanion('status')).rejects.toThrow('Connect your agent');
+        } finally {
+            Object.assign(global, { chrome });
+        }
+    });
+
+    test('the instructions pin the companion and this extension', () => {
+        const text = agentInstructions('a'.repeat(32), hash);
+        expect(text).toContain(`agent-companion-${hash.slice(0, 12)}.cjs`);
+        expect(text).toContain(`SHA-256 is ${hash}`);
+        expect(text).toContain(`--extension ${'a'.repeat(32)}`);
     });
 
     test('amounts and recipients are parsed exactly', () => {
