@@ -30,7 +30,7 @@ import {
     Transport,
     viaRelay,
 } from './live';
-import { appName, askRelay, defaultRelay, RelayStatus } from './relay';
+import { appName, askRelay, defaultRelay, RelayStatus, reloadHint } from './relay';
 import Identity, { explorerLink } from './Identity';
 import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
@@ -95,8 +95,7 @@ async function automatic(request: AutomaticRequest): Promise<AutomaticState> {
         InternalMessageType.AgentWallet,
         request
     );
-    // Chrome still runs the background of an earlier version.
-    if (!reply) throw new Error('Open chrome://extensions and select the reload arrow of this wallet. Then try again.');
+    if (!reply) throw new Error(reloadHint);
     if (reply.error) throw new Error(reply.error);
     return reply;
 }
@@ -267,6 +266,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const [error, setError] = useState('');
     const [offline, setOffline] = useState('');
     const [relay, setRelay] = useState<RelayStatus>({});
+    const [outdated, setOutdated] = useState(false);
     const [relayAddress, setRelayAddress] = useState(defaultRelay);
     const [code, setCode] = useState('');
     const gate = useRef(false);
@@ -338,7 +338,10 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         (async () => {
             liveInstructions().then(setInstructions, () => setError('Cannot prepare the instructions.'));
             const saved = await loadIds(network.genesisHash);
-            const cloud = await askRelay({ action: 'status' }).catch((): RelayStatus => ({}));
+            const cloud = await askRelay({ action: 'status' }).catch((e): RelayStatus => {
+                setOutdated(messageOf(e) === reloadHint);
+                return {};
+            });
             const far = await isRemote();
             const next = far || hostReady() ? await callCompanion('status').catch(() => undefined) : undefined;
             if (cancelled) return;
@@ -1142,8 +1145,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                 </button>
             </div>
             <h2 id="aw-heading">{views[view]}</h2>
+            {outdated && <p role="alert">{reloadHint}</p>}
             {loaded ? body() : <p role="status">Loading…</p>}
-            {error && <p role="alert">{error}</p>}
+            {error && !(outdated && error === reloadHint) && <p role="alert">{error}</p>}
             {loaded && view !== fallback && view !== 'confirm' && (view !== 'identity' || usable) && (
                 <button className="aw-return" type="button" disabled={busy} onClick={() => go(fallback)}>
                     {fallback === 'home' ? 'Return to dashboard' : 'Back'}

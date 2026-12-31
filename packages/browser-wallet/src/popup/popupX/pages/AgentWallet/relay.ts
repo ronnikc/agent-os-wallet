@@ -11,7 +11,10 @@ export type RelayRequest =
     | { action: 'call'; message: CompanionMessage };
 /** The relay reports the host that the agent app returns to. It checked that itself, so it is only as good as the relay. */
 export type RelayApp = { url: string; host: string };
+/** Raise it when the window and the background no longer work with those of an earlier version. */
+export const relayVersion = 2;
 export type RelayStatus = {
+    version?: number;
     /** The owner typed the code of this app and has not decided yet. */
     asking?: RelayApp;
     connected?: RelayApp & { online: boolean; ended: boolean };
@@ -20,11 +23,14 @@ export type RelayStatus = {
 export const relayRequest = (payload: RelayRequest) =>
     chrome.runtime.sendMessage(new WalletMessage(InternalMessageType.AgentRelay, payload));
 
+/** After an update Chrome keeps running the old background until the owner reloads the extension. */
+export const reloadHint =
+    'Chrome still runs a part of the earlier version. Open chrome://extensions and select the reload arrow of this wallet. Then try again.';
+
 /** Ask the background, which holds the connection to the relay. */
 export async function askRelay(payload: RelayRequest): Promise<RelayStatus> {
     const reply = await relayRequest(payload);
-    // Chrome still runs the background of an earlier version.
-    if (!reply) throw new Error('Open chrome://extensions and select the reload arrow of this wallet. Then try again.');
+    if (!reply || (reply.result && reply.result.version !== relayVersion)) throw new Error(reloadHint);
     if (reply.error) throw new Error(reply.error);
     return reply.result;
 }

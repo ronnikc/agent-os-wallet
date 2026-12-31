@@ -10,7 +10,14 @@ import { GRPCTIMEOUT } from '@shared/constants/networkConfiguration';
 import { storedCurrentNetwork } from '@shared/storage/access';
 import { logError } from '@shared/utils/log-helpers';
 import { callCompanion, isRemote, LiveOrder, settle, Transport } from '@popup/popupX/pages/AgentWallet/live';
-import { parseCode, parseRelay, RelayApp, RelayRequest, RelayStatus } from '@popup/popupX/pages/AgentWallet/relay';
+import {
+    parseCode,
+    parseRelay,
+    RelayApp,
+    RelayRequest,
+    RelayStatus,
+    relayVersion,
+} from '@popup/popupX/pages/AgentWallet/relay';
 import { service } from '../../agent-companion/live-service.cjs';
 import { forgetPasscode, paysAutomatically, setRelayTransport, stop } from './agent-wallet';
 
@@ -355,6 +362,7 @@ async function status(): Promise<RelayStatus> {
     const remote = await readRemote();
     const app = ({ url, host }: RelayApp) => ({ url, host });
     return {
+        version: relayVersion,
         ...(asking ? { asking: app(asking) } : {}),
         ...(remote
             ? {

@@ -236,6 +236,16 @@ describe('an agent through a relay', () => {
         await expect(ask({ action: 'connect', expires: 0 })).rejects.toThrow('expired');
     });
 
+    test('a background of an earlier version is noticed', async () => {
+        const { sendMessage } = mocked(global).chrome.runtime;
+        mocked(global).chrome.runtime.sendMessage = async () => ({ result: {} });
+        await expect(ask({ action: 'status' })).rejects.toThrow('reload arrow');
+        mocked(global).chrome.runtime.sendMessage = async () => undefined;
+        await expect(ask({ action: 'status' })).rejects.toThrow('reload arrow');
+        mocked(global).chrome.runtime.sendMessage = sendMessage;
+        expect(await ask({ action: 'status' })).toEqual({ version: 2 });
+    });
+
     test('the wallet proves its key for this relay only, and each connection has its own key', async () => {
         await ask({ action: 'pair', url, code: 'ABCDEFGH' });
         await ask({ action: 'pair', url, code: 'ABCDEFGH' });
