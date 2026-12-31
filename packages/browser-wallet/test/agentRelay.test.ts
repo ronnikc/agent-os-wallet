@@ -351,13 +351,14 @@ describe('an agent through a relay', () => {
         await owner('signed', { epoch, id: result.id, hash: 'ef'.repeat(32), expiry: Date.now() + 60000 });
         await relay.call('payment_status', { id: result.id });
         const journal = store.agentWalletRelayJournalV1 as { orders: Record<string, Message> };
+        const time = Date.now();
         for (let i = 0; i < 100; i += 1)
             journal.orders[`n${i}`] = {
                 ...journal.orders[result.id],
                 id: `n${i}`,
                 order: `n${i}`,
                 status: 'cancelled',
-                created: Date.now() - i - 1,
+                created: time - i - 1,
             };
         journal.orders[result.id].created -= day / 2;
         await restart();
