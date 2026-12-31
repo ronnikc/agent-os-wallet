@@ -37,6 +37,10 @@
 
 -   Offer a retry when Activity fails to load and ignore late results after account or network changes. Allow failed Testnet CCD requests to be retried.
 
+### Fixed
+
+-   Start Send with an empty amount and reject invalid grouping or excess precision before formatting or creating a transfer.
+
 ## 2.12.2
 
 ### Updated
