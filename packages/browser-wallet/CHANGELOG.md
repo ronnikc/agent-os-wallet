@@ -45,6 +45,10 @@
 
 -   Keep the sender, confirmation label and protocol-level token state tied to the account that opened Send.
 
+### Fixed
+
+-   Remove only the completed Web3 ID credential from temporary storage and wait for cleanup to finish.
+
 ## 2.12.2
 
 ### Updated
