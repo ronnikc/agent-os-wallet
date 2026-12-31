@@ -1,16 +1,18 @@
 // Lets an agent outside this computer ask for payments, through a relay that the owner chose.
 // The relay only passes messages on. The request list, the limits and the history are kept here, and no message
 // from the relay can approve, sign or change anything: it can only use the four functions that every agent has.
+// A relay that was taken over could ask for payments of its own. So the owner sees the recipient and the amount of each
+// payment first, or allows automatic payments to named accounts within limits. `live-policy.cjs` requires those names.
 import { ConcordiumGRPCWebClient } from '@concordium/web-sdk';
 import * as ed from '@noble/ed25519';
 import { ExtensionMessageHandler } from '@messaging';
 import { GRPCTIMEOUT } from '@shared/constants/networkConfiguration';
 import { storedCurrentNetwork } from '@shared/storage/access';
 import { logError } from '@shared/utils/log-helpers';
-import { callCompanion, LiveOrder, settle, Transport } from '@popup/popupX/pages/AgentWallet/live';
+import { callCompanion, isRemote, LiveOrder, settle, Transport } from '@popup/popupX/pages/AgentWallet/live';
 import { parseCode, parseRelay, RelayApp, RelayRequest, RelayStatus } from '@popup/popupX/pages/AgentWallet/relay';
 import { service } from '../../agent-companion/live-service.cjs';
-import { forgetPasscode } from './agent-wallet';
+import { forgetPasscode, paysAutomatically, setRelayTransport, stop } from './agent-wallet';
 
 const saved = 'agentWalletRelayV1';
 const journal = 'agentWalletRelayJournalV1';
@@ -36,8 +38,8 @@ let open: LiveOrder[] = [];
 let badge = '';
 function showBadge() {
     const waiting = open.filter((o) => o.expires > Date.now()).length;
-    const next = waiting ? String(waiting) : '';
-    // Automatic payments of a local agent use the same badge.
+    const count = waiting ? String(waiting) : '';
+    const next = paysAutomatically() ? 'AUTO' : count;
     if (next !== badge) chrome.action.setBadgeText({ text: next });
     badge = next;
 }
@@ -83,18 +85,13 @@ function ask(request: Request): Promise<unknown> {
     return next;
 }
 
-function fromOwner({ op, args, auth }: Parameters<Transport>[0]) {
-    const rules = (args.profile as { rules?: { recipients?: unknown; automatic?: boolean } } | undefined)?.rules;
-    // A relay that was taken over could name any recipient. So the owner names them, and approves every payment.
-    if (op === 'configure' && (!Array.isArray(rules?.recipients) || rules?.automatic))
-        throw new Error('invalid_recipients');
-    return ask({ role: 'wallet', op, args, auth });
-}
+const fromOwner = ({ op, args, auth }: Parameters<Transport>[0]) => ask({ role: 'wallet', op, args, auth });
 const direct: Transport = (message) =>
     fromOwner(message).then(
         (result) => ({ result }),
         (e) => ({ error: codeOf(e) })
     );
+setRelayTransport(direct);
 
 /** The owner may have closed the wallet before the payment was final. Look it up when the agent asks. */
 async function reconcile(id: unknown) {
@@ -280,6 +277,8 @@ async function lost(secret: string, ended: boolean) {
     const remote = await readRemote();
     if (remote?.secret !== secret) return;
     if (ended) {
+        // Nobody can ask any more, so do not keep the key of the agent account.
+        if (await isRemote()) stop('The relay has ended this connection.');
         await writeRemote({ ...remote, ended });
         await chrome.alarms.clear(alarm);
         return;

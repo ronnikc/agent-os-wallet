@@ -26,6 +26,7 @@ import {
     callCompanion,
     exclusive,
     forget,
+    isRemote,
     LiveGrant,
     LiveOrder,
     markSent,
@@ -59,6 +60,13 @@ type Session = {
 let session: Session | undefined;
 let ended: string | undefined;
 let sentAt = 0;
+/** For an agent that comes through a relay, this worker itself holds the request list. */
+let relayTransport: Transport | undefined;
+export const setRelayTransport = (transport: Transport) => {
+    relayTransport = transport;
+};
+/** While it is on, the badge of the wallet icon says so. */
+export const paysAutomatically = () => Boolean(session);
 
 /** An open port keeps this worker alive and avoids a new process for every question. */
 function createTransport() {
@@ -104,7 +112,7 @@ function createTransport() {
     return { transport, close };
 }
 
-function stop(reason?: string) {
+export function stop(reason?: string) {
     session?.close();
     session = undefined;
     ended = reason;
@@ -258,7 +266,10 @@ async function start(passcode: string) {
     if (!contexts.getContexts) throw new Error('Update Chrome to use automatic payments.');
     const seed = await unlock(passcode);
     stop();
-    const { transport, close } = createTransport();
+    const { transport, close } =
+        relayTransport && (await isRemote())
+            ? { transport: relayTransport, close: () => undefined }
+            : createTransport();
     try {
         const { grant, epoch } = await callCompanion('status', {}, transport);
         if (!grant?.rules.automatic || grant.paused) throw new Error('Automatic payments are not allowed.');

@@ -307,10 +307,19 @@ describe('an agent through a relay', () => {
         expect(await orders()).toMatchObject([{ status: 'pending', amount: '2000000', payTo: shop }]);
     });
 
-    test('the owner cannot allow any recipient or automatic payments here', async () => {
+    test('the owner can allow any recipient, but automatic payments need names and an end date', async () => {
         await connected();
-        await expect(configure({ recipients: null })).rejects.toThrow();
-        await expect(configure({ automatic: true })).rejects.toThrow();
+        await configure({ recipients: null });
+        const { result } = await buy('a', { payTo: stranger });
+        expect(result).toMatchObject({ status: 'pending', payTo: stranger });
+        // Nothing is paid without the owner.
+        expect(await orders()).toMatchObject([{ status: 'pending' }]);
+        await expect(configure({ recipients: null, automatic: true })).rejects.toThrow();
+        await expect(configure({ expires: 0, automatic: true })).rejects.toThrow();
+        await configure({ automatic: true });
+        expect(await buy('b', { payTo: stranger })).toMatchObject({ error: 'recipient_blocked' });
+        expect(await buy('b', { amount: '3000001' })).toMatchObject({ error: 'over_limit' });
+        expect((await relay.call('get_budget')).result.approval).toContain('Automatic payments are off now');
         const expires = await configure();
         await tick();
         expect(relay.asked[relay.asked.length - 1]).toMatchObject({ type: 'renew', expires });

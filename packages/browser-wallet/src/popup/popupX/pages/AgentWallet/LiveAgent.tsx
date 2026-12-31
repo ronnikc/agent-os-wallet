@@ -74,14 +74,18 @@ const reasonText: Record<string, string> = {
 const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.toString(), 6)} CCD`;
 const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${o.asset}`;
 const DAY = 86400000;
+// Each account has many addresses.
+const sameRecipient = (a: LiveOrder, b: LiveOrder) =>
+    AccountAddress.isAlias(AccountAddress.fromBase58(a.payTo), AccountAddress.fromBase58(b.payTo));
+const known = (order: LiveOrder, orders: LiveOrder[] = []) =>
+    orders.some((o) => o.id !== order.id && o.status === 'finalized' && sameRecipient(o, order));
 /** An agent or a relay can ask twice for the same purchase under another order ID. Only the owner can tell. */
 const paidBefore = (order: LiveOrder, orders: LiveOrder[] = []) => {
     const paid = orders.filter(
         (o) =>
             o.id !== order.id &&
             ['submitted', 'finalized'].includes(o.status) &&
-            // Each account has many addresses.
-            AccountAddress.isAlias(AccountAddress.fromBase58(o.payTo), AccountAddress.fromBase58(order.payTo)) &&
+            sameRecipient(o, order) &&
             o.created > Date.now() - DAY
     );
     return paid.find((o) => o.asset === order.asset && o.amount === order.amount) ?? paid[0];
@@ -121,6 +125,8 @@ function toCaps(asset: string, d: Draft): LiveCaps {
 type ReviewProps = {
     order: LiveOrder;
     earlier?: LiveOrder;
+    /** The request passed through a relay, and the owner did not name or recently pay this account. */
+    unfamiliar: boolean;
     payer: string;
     grant: LiveGrant;
     send: (op: string, args?: Record<string, unknown>) => Promise<LiveState>;
@@ -128,7 +134,7 @@ type ReviewProps = {
     onBusy: (busy: boolean) => void;
 };
 /** Mounted per order, so a refresh can never swap the payment under the approve button. */
-function Review({ order, earlier, payer, grant, send, done, onBusy }: ReviewProps) {
+function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }: ReviewProps) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const transaction = useRef(paymentTransaction(order)).current;
@@ -201,6 +207,12 @@ function Review({ order, earlier, payer, grant, send, done, onBusy }: ReviewProp
                     {new Date(earlier.created).toLocaleTimeString()}. Pay again only if you bought something twice.
                 </p>
             )}
+            {unfamiliar && (
+                <p role="alert">
+                    You have no recent payment to this account. A relay passed this request on. Compare the address
+                    above with the one that the merchant shows you.
+                </p>
+            )}
             <p>Payments cannot be reversed. Check the recipient address with the merchant.</p>
             {error && <p role="alert">{error}</p>}
             <button type="button" className="aw-primary" disabled={busy || !fee || !key} onClick={approve}>
@@ -263,7 +275,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const grant = state?.grant ?? undefined;
     const usable = grant && grant.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
     const holder = grant?.payer ?? payer;
-    /** The agent is outside this computer, connected or about to be. It never pays without asking. */
+    /** The agent is outside this computer, connected or about to be. */
     const remote = relay.asking ?? relay.connected;
     const [balance, setBalance] = useState<{ holder: string; info: AccountInfo }>();
     // An answer about another account can arrive late. Never show it for this one.
@@ -302,11 +314,8 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     // A rejected form keeps its message until the owner changes the input.
     useEffect(() => setError(''), [limits, anyone, list, days, auto, passcode, code, relayAddress]);
 
-    /** A relay sees every request and could change it. So the owner names the recipients. */
     function askLimits(host: string) {
         setName(appName(host));
-        setAuto(false);
-        setAnyone(false);
         go('limits');
     }
     const epoch = state?.epoch;
@@ -361,12 +370,11 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     }, []);
 
     function reviewPermissions() {
-        if (remote && !list.trim()) throw new Error('Add at least one account that the agent may pay.');
         setRules({
             assets: Object.fromEntries(Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])),
-            recipients: anyone && !remote ? null : parseRecipients(list),
+            recipients: anyone ? null : parseRecipients(list),
             expires: Number(days) ? Date.now() + Number(days) * 86400000 : 0,
-            automatic: auto && !remote,
+            automatic: auto,
         });
         go('confirm');
     }
@@ -640,7 +648,8 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         </details>
                         <small>
                             The relay sees each request, its amount and recipient, this account and your limits. It
-                            cannot pay or change your limits. You approve every payment here.
+                            cannot pay or change your limits. You approve each payment here, unless you allow automatic
+                            payments.
                         </small>
                         {jump('Back', 'start')}
                     </>
@@ -655,13 +664,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 onChange={(e) => chooseMode(e.target.value === 'auto')}
                             >
                                 <option value="ask">Ask me every time</option>
-                                <option value="auto" disabled={accounts.length < 2 || Boolean(remote)}>
+                                <option value="auto" disabled={accounts.length < 2}>
                                     Pay automatically within the limits
                                 </option>
                             </select>
                         </label>
-                        {remote && <small>You approve every payment of an agent outside this computer.</small>}
-                        {!remote && accounts.length < 2 && (
+                        {accounts.length < 2 && (
                             <small>Automatic payments need a separate account for the agent.</small>
                         )}
                         <label>
@@ -712,7 +720,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 onChange={(e) => setAnyone(e.target.value === 'any')}
                             >
                                 <option value="some">Only these accounts</option>
-                                <option value="any" disabled={auto || Boolean(remote)}>
+                                <option value="any" disabled={auto}>
                                     Any account
                                 </option>
                             </select>
@@ -806,6 +814,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 <>
                                     {info && (
                                         <Row title="This account holds">{microCcd(info.accountAvailableBalance)}</Row>
+                                    )}
+                                    {remote && (
+                                        <p role="alert">
+                                            If someone took over the relay, they could ask for payments without you. The
+                                            wallet pays only the accounts above, up to these limits.
+                                        </p>
                                     )}
                                     {automaticNote}
                                     {passcodeInput}
@@ -1000,6 +1014,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             key={selected.id}
                             order={selected}
                             earlier={paidBefore(selected, state?.orders)}
+                            unfamiliar={Boolean(remote) && !grant.rules.recipients && !known(selected, state?.orders)}
                             payer={grant.payer}
                             grant={grant}
                             send={send}

@@ -56,7 +56,7 @@ An agent in a browser tab or on a phone, for example Claude or ChatGPT, cannot r
 2.  The app opens a page with a code. Type it into the wallet. Only use a code from a page that you opened yourself.
 3.  Set the limits and select **Approve connection**.
 
-These rules are stricter than for a local agent, because the relay could change a request or invent one. You name the accounts that may be paid, you approve every payment, and at most 30 requests an hour are accepted. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
+The rules are the same as for a local agent, and at most 30 requests an hour are accepted. The relay could change a request or invent one. So the wallet warns when you approve a payment to an account that you have not paid recently. Automatic payments go only to accounts that you name, within the limits and until the end date, and they stop when the relay ends the connection. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
 
 The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, for Testnet and Mainnet. Real payments have been tested on Testnet only. The code is in `src/background/agent-relay.ts`.
 

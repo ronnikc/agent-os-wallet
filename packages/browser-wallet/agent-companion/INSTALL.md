@@ -39,7 +39,7 @@ Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay 
 3. In the wallet, select the robot icon and **My agent is in a browser tab or on a phone**. Type the code within five minutes. Never type a code that someone sent you.
 4. Set the limits, enter the accounts the agent may pay and select **Approve connection**.
 
-You approve every payment of this agent in the wallet. Automatic payments are only for agents on this computer. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot pay or change a limit. Agent OS Protocol runs it.
+You approve each payment in the wallet, or you let the wallet pay automatically to accounts that you name, within your limits. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot change a limit. If someone took over the relay, they could change a request or invent one. So check the recipient before you pay. With automatic payments, the wallet pays only the accounts that you named, up to your limits. Agent OS Protocol runs it.
 
 ## Let it pay by itself
 
