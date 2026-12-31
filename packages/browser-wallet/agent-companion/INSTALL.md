@@ -9,7 +9,7 @@ The Concordium Browser Wallet with the Agent Wallet, packaged as a separate test
 3. Open `chrome://extensions` and turn on **Developer mode** at the top right.
 4. Select **Load unpacked** and choose the `extension` folder. The card must say **Concordium Agent Wallet (test build)**.
 5. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
-6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus a few CCD for network fees.
+6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay.
 
 ## Connect your agent
 
@@ -29,6 +29,8 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 **Pause agent** and **Revoke access** in the wallet take effect at once. To remove everything, move your funds out, select **Remove** on the extension card and ask your agent to remove the `concordium-agent-wallet` MCP server. Then restart the computer and delete `.concordium-agent-wallet` in your home folder and this folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.
 
-## Not tested yet
+## What has been tested
 
-The build was tested in Chromium on Linux against a simulated node, with Claude Code as the agent. No payment has been made on the real Testnet or Mainnet with it. Setup has not been run on Windows or macOS, or with other agents.
+On 31 December 2026 this build made six real CCD payments on the public Concordium Testnet, in Chromium on Linux with Claude Code as the agent. The test computer could not open the port of the Testnet node, so the wallet reached the chain through a local adapter to Concordium's public wallet proxy.
+
+Not tested yet: a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, and other agents.

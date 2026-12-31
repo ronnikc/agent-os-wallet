@@ -11,7 +11,7 @@ They use different directories, native hosts and journals. Simulated and real sp
 
 The owner does two things: paste one message into the agent and approve the connection in the wallet.
 
-1.  Load the wallet in Chrome, create a second account for the agent and fund it with only what it may spend, plus CCD for network fees.
+1.  Load the wallet in Chrome, create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment.
 2.  Select the robot icon, then **Copy instructions**, and paste them into an agent that can run commands on this computer.
 3.  The agent downloads `agent-companion.cjs`, compares its checksum with the one in the instructions and runs `setup`. It needs Node 22.16 or newer and nothing else.
 4.  Open the wallet again, check the account and the limits, and select **Approve connection**.
