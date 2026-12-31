@@ -1,5 +1,7 @@
-// Live companion. It has no key, no signing code and no network access. The wallet window signs
-// one order at a time after the owner approves it, or within the automatic limits, and reports the outcome that it read on chain.
+// Runs in the local companion, and inside the wallet for an agent that comes through a relay. It has no key, no signing
+// code and no network access. The wallet window signs one order at a time after the owner approves it, or within the
+// automatic limits, and reports the outcome that it read on chain.
+const { Buffer } = require('node:buffer');
 const { randomBytes, createHash, timingSafeEqual } = require('node:crypto');
 const { requireThat, fields, units } = require('./policy.cjs');
 const policy = require('./live-policy.cjs');

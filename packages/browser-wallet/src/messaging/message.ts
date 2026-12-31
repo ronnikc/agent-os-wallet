@@ -57,6 +57,7 @@ export enum InternalMessageType {
     MemoryStore = 'I_MemoryStore',
     SwitchAccount = 'I_SwitchAccount',
     AgentWallet = 'I_AgentWallet',
+    AgentRelay = 'I_AgentRelay',
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

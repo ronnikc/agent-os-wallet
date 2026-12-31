@@ -1,5 +1,6 @@
 // Limits for real payments. The wallet signs, this journal decides whether it may be asked to.
 // Amounts are atomic decimal strings. Only the wallet may supply token precision or limits.
+const { Buffer } = require('node:buffer');
 const { randomUUID, createHash } = require('node:crypto');
 const { requireThat, fields, units, day, merchantOrigin } = require('./policy.cjs');
 const networks = Object.freeze({

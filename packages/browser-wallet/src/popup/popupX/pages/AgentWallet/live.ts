@@ -12,6 +12,7 @@ import {
     TransactionStatusEnum,
 } from '@concordium/web-sdk';
 import { Cbor, CborAccountAddress, TokenAmount, TokenId, TokenOperationType } from '@concordium/web-sdk/plt';
+import { relayRequest } from './relay';
 
 export type LiveCaps = { decimals: number; per: string; daily: string; total: string; count: number };
 export type LiveRules = {
@@ -64,7 +65,8 @@ export type LiveRequest = { requested: string | null; connected: boolean };
 
 const host = 'com.concordium.agent_wallet';
 const connection = 'agentWalletConnectionV1';
-type Connection = { auth: string; grant?: LiveGrant };
+/** `relay` is set for an agent outside this computer. The background of the wallet then takes the place of the companion. */
+type Connection = { auth: string; grant?: LiveGrant; relay?: true };
 const readConnection = async (): Promise<Connection | undefined> =>
     (await chrome.storage.local.get(connection))[connection];
 
@@ -84,6 +86,9 @@ type Reply = { result?: any; error?: string };
 export type Transport = (message: { op: string; args: Record<string, unknown>; auth?: string }) => Promise<Reply>;
 /** Starts the companion for one message. */
 const once: Transport = (message) => chrome.runtime.sendNativeMessage(host, message);
+export const viaRelay: Transport = (message) => relayRequest({ action: 'call', message });
+/** Whether the connected agent comes through a relay. */
+export const isRemote = async () => Boolean((await readConnection())?.relay);
 export const openPort = () => chrome.runtime.connectNative(host);
 
 /**
@@ -127,8 +132,12 @@ export async function callCompanion(
 ): Promise<LiveState> {
     const saved = await readConnection();
     if (!saved && op !== 'pair') throw new AgentError('unapproved', 'Connect your agent first.');
-    const { auth, ...snapshot } = await native(op, args, saved?.auth, transport);
-    if (op === 'pair') await chrome.storage.local.set({ [connection]: { auth } });
+    const route = transport ?? (saved?.relay ? viaRelay : once);
+    const { auth, ...snapshot } = await native(op, args, saved?.auth, route);
+    if (op === 'pair')
+        await chrome.storage.local.set({
+            [connection]: { auth, ...(route === viaRelay ? { relay: true } : {}) } as Connection,
+        });
     else if (op === 'revoke') await chrome.storage.local.remove(connection);
     else if (op === 'configure') {
         const { paused, ...grant } = args.profile as LiveGrant;

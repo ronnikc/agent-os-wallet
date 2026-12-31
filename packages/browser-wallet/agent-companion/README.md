@@ -48,6 +48,18 @@ By default every payment needs a click. Under **Change limits** or **Edit limits
 -   The wallet keeps its own record of automatic payments and enforces the limits itself. A changed companion or journal cannot raise them.
 -   Payments go out one at a time. The next one normally waits until the previous one is final.
 
+### Agent outside this computer
+
+An agent in a browser tab or on a phone, for example Claude or ChatGPT, cannot reach this computer. It connects through a relay that passes its requests on. The companion is not needed: the same `live-policy.cjs` runs inside the wallet, and its journal is in the storage of the extension.
+
+1.  Select **My agent is in a browser tab or on a phone** and add the address shown there to the agent app as a custom connector.
+2.  The app opens a page with a code. Type it into the wallet. Only use a code from a page that you opened yourself.
+3.  Set the limits and select **Approve connection**.
+
+These rules are stricter than for a local agent, because the relay could change a request or invent one. You name the accounts that may be paid, you approve every payment, and at most 30 requests an hour are accepted. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
+
+The relay is open source, and **Use another relay** takes any address. The default, `https://relay.agent-os-protocol.com`, is not online yet. The code is in `src/background/agent-relay.ts`.
+
 ### Commands
 
 | Command                             | Purpose                                                                                           |

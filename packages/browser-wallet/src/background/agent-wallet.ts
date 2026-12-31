@@ -115,10 +115,10 @@ type ContextQuery = { getContexts?: (filter: { contextTypes: string[] }) => Prom
 const contexts = chrome.runtime as unknown as ContextQuery;
 /**
  * Chrome normally stops this worker soon after the wallet is closed, and the passcode is forgotten with it.
- * A session keeps the worker alive, so forget the passcode here. Then only the key of the agent account remains.
+ * A session or a relay connection keeps the worker alive, so forget the passcode here. Then at most the key of the agent account remains.
  */
 let lastOpen = 0;
-async function forgetPasscode() {
+export async function forgetPasscode() {
     const open = await contexts.getContexts?.({ contextTypes: ['POPUP', 'TAB'] });
     if (!open || open.length) lastOpen = Date.now();
     else if (Date.now() - lastOpen > FORGET_PASSCODE_AFTER && memoryStoreAccess(MemoryStoreKeys.Passcode).get())

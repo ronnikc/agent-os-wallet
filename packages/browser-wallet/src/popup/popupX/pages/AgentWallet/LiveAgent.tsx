@@ -16,6 +16,7 @@ import {
     exclusive,
     LiveCaps,
     findRequest,
+    isRemote,
     liveInstructions,
     LiveGrant,
     LiveOrder,
@@ -26,7 +27,10 @@ import {
     preflight,
     release,
     settle,
+    Transport,
+    viaRelay,
 } from './live';
+import { appName, askRelay, defaultRelay, RelayStatus } from './relay';
 import Identity, { explorerLink } from './Identity';
 import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
@@ -36,6 +40,7 @@ import { Amount, Robot, Row } from './parts';
 const views = {
     identity: 'Agent ID',
     start: 'Connect your agent',
+    cloud: 'Agent outside this computer',
     limits: 'Spending limits',
     confirm: 'Permissions',
     home: 'Agent wallet',
@@ -68,6 +73,18 @@ const reasonText: Record<string, string> = {
 };
 const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.toString(), 6)} CCD`;
 const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${o.asset}`;
+const DAY = 86400000;
+/** An agent or a relay can ask twice for the same purchase under another order ID. Only the owner can tell. */
+const paidBefore = (order: LiveOrder, orders: LiveOrder[] = []) =>
+    orders.find(
+        (o) =>
+            o.id !== order.id &&
+            ['submitted', 'finalized'].includes(o.status) &&
+            o.payTo === order.payTo &&
+            o.asset === order.asset &&
+            o.amount === order.amount &&
+            o.created > Date.now() - DAY
+    );
 async function automatic(request: AutomaticRequest): Promise<AutomaticState> {
     const reply: AutomaticState | undefined = await popupMessageHandler.sendInternalMessage(
         InternalMessageType.AgentWallet,
@@ -102,6 +119,7 @@ function toCaps(asset: string, d: Draft): LiveCaps {
 
 type ReviewProps = {
     order: LiveOrder;
+    earlier?: LiveOrder;
     payer: string;
     grant: LiveGrant;
     send: (op: string, args?: Record<string, unknown>) => Promise<LiveState>;
@@ -109,7 +127,7 @@ type ReviewProps = {
     onBusy: (busy: boolean) => void;
 };
 /** Mounted per order, so a refresh can never swap the payment under the approve button. */
-function Review({ order, payer, grant, send, done, onBusy }: ReviewProps) {
+function Review({ order, earlier, payer, grant, send, done, onBusy }: ReviewProps) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const transaction = useRef(paymentTransaction(order)).current;
@@ -176,6 +194,12 @@ function Review({ order, payer, grant, send, done, onBusy }: ReviewProps) {
                 <small>Merchant named by the agent. The wallet cannot verify it.</small>
                 <code>{order.origin}</code>
             </section>
+            {earlier && (
+                <p role="alert">
+                    You already sent {amountText(earlier)} to this account at{' '}
+                    {new Date(earlier.created).toLocaleTimeString()}. Pay again only if you bought something twice.
+                </p>
+            )}
             <p>Payments cannot be reversed. Check the recipient address with the merchant.</p>
             {error && <p role="alert">{error}</p>}
             <button type="button" className="aw-primary" disabled={busy || !fee || !key} onClick={approve}>
@@ -229,12 +253,17 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [offline, setOffline] = useState('');
+    const [relay, setRelay] = useState<RelayStatus>({});
+    const [relayAddress, setRelayAddress] = useState(defaultRelay);
+    const [code, setCode] = useState('');
     const gate = useRef(false);
     const paying = useRef(false);
     const dialog = useRef<HTMLDialogElement>(null);
     const grant = state?.grant ?? undefined;
     const usable = grant && grant.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
     const holder = grant?.payer ?? payer;
+    /** The agent is outside this computer, connected or about to be. It never pays without asking. */
+    const remote = relay.asking ?? relay.connected;
     const [balance, setBalance] = useState<{ holder: string; info: AccountInfo }>();
     // An answer about another account can arrive late. Never show it for this one.
     const info = balance?.holder === holder ? balance.info : undefined;
@@ -270,15 +299,22 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         }
     }
     // A rejected form keeps its message until the owner changes the input.
-    useEffect(() => setError(''), [limits, anyone, list, days, auto, passcode]);
+    useEffect(() => setError(''), [limits, anyone, list, days, auto, passcode, code, relayAddress]);
 
+    /** A relay sees every request and could change it. So the owner names the recipients. */
+    function askLimits(host: string) {
+        setName(appName(host));
+        setAuto(false);
+        setAnyone(false);
+        go('limits');
+    }
     const epoch = state?.epoch;
     const send = useCallback(
-        async (op: string, args: Record<string, unknown> = {}) => {
+        async (op: string, args: Record<string, unknown> = {}, transport?: Transport) => {
             // Stop at once, even when the companion does not answer.
             if (['configure', 'lock', 'revoke'].includes(op)) setSession(await automatic({ action: 'stop' }));
             const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
-            const next = await callCompanion(op, bound ? { epoch, ...args } : args);
+            const next = await callCompanion(op, bound ? { epoch, ...args } : args, transport);
             setState(next);
             return next;
         },
@@ -292,12 +328,21 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         (async () => {
             liveInstructions().then(setInstructions, () => setError('Cannot prepare the instructions.'));
             const saved = await loadIds(network.genesisHash);
-            const next = hostReady() ? await callCompanion('status').catch(() => undefined) : undefined;
+            const cloud = await askRelay({ action: 'status' }).catch((): RelayStatus => ({}));
+            const far = await isRemote();
+            const next = far || hostReady() ? await callCompanion('status').catch(() => undefined) : undefined;
             if (cancelled) return;
+            setRelay(cloud);
+            if (cloud.connected) setRelayAddress(cloud.connected.url);
             setIds(saved);
             const ready = saved.find((id) => isComplete(id) && accounts.some((a) => a.address === id.payer));
             if (ready) setPayer(ready.payer);
             if (!next?.grant) {
+                // The owner left to look up a recipient after the code was accepted.
+                if (cloud.asking) {
+                    askLimits(cloud.asking.host);
+                    return;
+                }
                 // A new agent gets its ID first. The owner can skip that.
                 if (!ready && !resume) go('identity');
                 return;
@@ -315,11 +360,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     }, []);
 
     function reviewPermissions() {
+        if (remote && !list.trim()) throw new Error('Add at least one account that the agent may pay.');
         setRules({
             assets: Object.fromEntries(Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])),
-            recipients: anyone ? null : parseRecipients(list),
+            recipients: anyone && !remote ? null : parseRecipients(list),
             expires: Number(days) ? Date.now() + Number(days) * 86400000 : 0,
-            automatic: auto,
+            automatic: auto && !remote,
         });
         go('confirm');
     }
@@ -354,6 +400,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         async function tick() {
             try {
                 const background = await automatic({ action: 'status' });
+                const cloud = await askRelay({ action: 'status' }).catch((): RelayStatus => ({}));
                 let next = await callCompanion('status');
                 // The background does this itself while it pays automatically.
                 // eslint-disable-next-line no-await-in-loop
@@ -362,6 +409,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                 if (stopped || paying.current) return;
                 setOffline('');
                 setSession(background);
+                setRelay(cloud);
                 setState(next);
                 pick((old) => next.orders.find((o) => o.id === old?.id) ?? old);
             } catch (e) {
@@ -521,6 +569,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 <li>Come back here and approve the connection.</li>
                             </ol>
                         </section>
+                        {!grant && jump('My agent is in a browser tab or on a phone', 'cloud')}
                         {!grant && jump('Agent ID', 'identity')}
                         {!grant && copied && <small role="status">Waiting for your agent…</small>}
                         <details>
@@ -534,6 +583,67 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         {review && button('Open offline review', review)}
                     </>
                 );
+            case 'cloud':
+                return (
+                    <>
+                        <p>
+                            An agent such as Claude or ChatGPT on the web cannot reach this computer. A relay passes its
+                            requests on to this wallet.
+                        </p>
+                        <section>
+                            <ol>
+                                <li>
+                                    In the settings of your agent app, add a custom connector with this address:
+                                    <code>{relayAddress.replace(/\/$/, '')}/mcp</code>
+                                </li>
+                                <li>Connect it. The app opens a page that shows a code.</li>
+                                <li>Type the code here.</li>
+                            </ol>
+                        </section>
+                        {button(copied || 'Copy the address', async () => {
+                            await navigator.clipboard.writeText(`${relayAddress.replace(/\/$/, '')}/mcp`);
+                            setCopied('Copied. Copy again');
+                        })}
+                        <label>
+                            Code
+                            <input
+                                value={code}
+                                placeholder="ABCD-EFGH"
+                                autoComplete="off"
+                                spellCheck={false}
+                                maxLength={12}
+                                onChange={(e) => setCode(e.target.value)}
+                            />
+                        </label>
+                        <p>
+                            Only type a code from a page that you opened yourself, a moment ago. Anyone who sends you a
+                            code wants to spend your money.
+                        </p>
+                        {button(
+                            'Continue',
+                            async () => {
+                                const next = await askRelay({ action: 'pair', url: relayAddress, code });
+                                setRelay(next);
+                                setCode('');
+                                if (next.asking) askLimits(next.asking.host);
+                            },
+                            true,
+                            !code
+                        )}
+                        <details>
+                            <summary>Use another relay</summary>
+                            <label>
+                                Relay address
+                                <input value={relayAddress} onChange={(e) => setRelayAddress(e.target.value)} />
+                            </label>
+                        </details>
+                        <small>
+                            The relay sees each request, its amount and recipient, this account and your limits. It
+                            cannot pay or change your limits. You approve every payment here.
+                        </small>
+                        {jump('Back', 'start')}
+                    </>
+                );
             case 'limits':
                 return (
                     <>
@@ -544,12 +654,13 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 onChange={(e) => chooseMode(e.target.value === 'auto')}
                             >
                                 <option value="ask">Ask me every time</option>
-                                <option value="auto" disabled={accounts.length < 2}>
+                                <option value="auto" disabled={accounts.length < 2 || Boolean(remote)}>
                                     Pay automatically within the limits
                                 </option>
                             </select>
                         </label>
-                        {accounts.length < 2 && (
+                        {remote && <small>You approve every payment of an agent outside this computer.</small>}
+                        {!remote && accounts.length < 2 && (
                             <small>Automatic payments need a separate account for the agent.</small>
                         )}
                         <label>
@@ -600,7 +711,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 onChange={(e) => setAnyone(e.target.value === 'any')}
                             >
                                 <option value="some">Only these accounts</option>
-                                <option value="any" disabled={auto}>
+                                <option value="any" disabled={auto || Boolean(remote)}>
                                     Any account
                                 </option>
                             </select>
@@ -633,8 +744,11 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 <section className="aw-hero">
                                     <Robot />
                                     <h3>{name} wants to connect</h3>
+                                    {remote && <p>It opens {remote.host} when you connect it.</p>}
                                     <p>
-                                        It runs on this computer. It can ask to pay
+                                        {remote
+                                            ? `Its requests come through ${new URL(remote.url).host}. It can ask to pay`
+                                            : 'It runs on this computer. It can ask to pay'}
                                         {rules.automatic
                                             ? ', and the wallet pays within these limits.'
                                             : ', and you approve each payment here.'}
@@ -680,6 +794,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                         : 'When you revoke it'}
                                 </Row>
                             </section>
+                            {relay.asking && !usable && (
+                                <p role="alert">
+                                    Connect only if you started this in your own agent app a moment ago. If someone sent
+                                    you the code, select Not now.
+                                </p>
+                            )}
                             {!usable && taken && <small>This replaces the permissions this computer has now.</small>}
                             {rules.automatic && (
                                 <>
@@ -693,9 +813,10 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             {button(
                                 usable ? 'Save permissions' : 'Approve connection',
                                 async () => {
+                                    const joining = !usable && Boolean(relay.asking);
                                     if (rules.automatic) await automatic({ action: 'verify', passcode });
                                     const { client: agent, epoch: fresh } =
-                                        usable && state ? state : await send('pair');
+                                        usable && state ? state : await send('pair', {}, remote && viaRelay);
                                     await send('configure', {
                                         epoch: fresh,
                                         profile: {
@@ -707,6 +828,17 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                             ...(agentId ? { agentId } : {}),
                                         },
                                     });
+                                    if (joining)
+                                        try {
+                                            setRelay(await askRelay({ action: 'connect', expires: rules.expires }));
+                                        } catch (e) {
+                                            // The app got no access, so nothing stays connected.
+                                            await send('revoke').catch(() => undefined);
+                                            setState(undefined);
+                                            setRelay({});
+                                            go('cloud');
+                                            throw e;
+                                        }
                                     go('home');
                                     if (rules.automatic) setSession(await automatic({ action: 'start', passcode }));
                                 },
@@ -715,8 +847,13 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             )}
                             <div className="aw-grid">
                                 {jump('Change limits', 'limits')}
-                                {usable ? jump('Cancel', 'home') : button('Not now', close)}
-                                {!usable && copyInstructions('Copy instructions')}
+                                {usable
+                                    ? jump('Cancel', 'home')
+                                    : button('Not now', async () => {
+                                          if (relay.asking) await askRelay({ action: 'cancel' });
+                                          close();
+                                      })}
+                                {!usable && !remote && copyInstructions('Copy instructions')}
                             </div>
                         </>
                     )
@@ -732,6 +869,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             {button(
                                 `Use it on ${isMainnet ? 'Mainnet' : 'Testnet'}`,
                                 () => {
+                                    if (relay.connected) {
+                                        // Keep the recipients that the owner named before.
+                                        edit();
+                                        setName(grant?.name ?? '');
+                                        return;
+                                    }
                                     setName(grant?.name ?? '');
                                     setTaken(true);
                                     reviewPermissions();
@@ -752,6 +895,11 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             <code>{grant.payer}</code>
                         </section>
                         {offline && <p role="alert">{offline} Trying again.</p>}
+                        {relay.connected?.ended && (
+                            <p role="alert">
+                                The relay has ended this connection. Revoke access here, then connect your agent again.
+                            </p>
+                        )}
                         {active && grant.rules.automatic && !session.active && (
                             <>
                                 <p>
@@ -765,6 +913,11 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
                             {info && <Row title="CCD available">{microCcd(info.accountAvailableBalance)}</Row>}
+                            {relay.connected && !relay.connected.ended && (
+                                <Row title={`Through ${new URL(relay.connected.url).host}`}>
+                                    {relay.connected.online ? 'Connected' : 'Connecting…'}
+                                </Row>
+                            )}
                             <Row title="Agent ID">
                                 {grant.agentId && registry ? (
                                     <a
@@ -799,7 +952,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
                             {jump('Agent ID', 'identity')}
-                            {jump('Setup instructions', 'start')}
+                            {!remote && jump('Setup instructions', 'start')}
                             {jump('Revoke access', 'revoke')}
                         </div>
                         {grant.paused
@@ -845,6 +998,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         <Review
                             key={selected.id}
                             order={selected}
+                            earlier={paidBefore(selected, state?.orders)}
                             payer={grant.payer}
                             grant={grant}
                             send={send}
@@ -932,6 +1086,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             async () => {
                                 await send('revoke');
                                 setState(undefined);
+                                setRelay({});
                                 setLimits({ CCD: starter });
                                 setAnyone(true);
                                 setList('');
@@ -949,7 +1104,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     }
     let fallback: View = 'start';
     if (usable) fallback = 'home';
-    else if (view === 'limits') fallback = 'confirm';
+    else if (view === 'limits') fallback = rules ? 'confirm' : 'start';
     else if (grant) fallback = 'home';
     const shut = () => {
         if (!paying.current) close();

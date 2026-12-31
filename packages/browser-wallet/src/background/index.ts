@@ -52,6 +52,7 @@ import {
     runIfValidWeb3IdProof,
     web3IdAddCredentialFinishHandler,
 } from './web3Id';
+import agentRelayHandler from './agent-relay';
 import agentWalletHandler from './agent-wallet';
 import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys } from './memory-store';
 
@@ -236,6 +237,7 @@ bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.OpenP
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.MemoryStore), createMemoryStoreHandler);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.SwitchAccount), switchAccount);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentWallet), agentWalletHandler);
+bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentRelay), agentRelayHandler);
 
 const NOT_WHITELISTED = 'Site is not whitelisted';
 
