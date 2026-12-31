@@ -67,6 +67,10 @@
 
 -   Prevent repeated Send clicks during submission and report when a transfer could not be confirmed.
 
+### Fixed
+
+-   Validate and merge Web3 ID backup files together and wait for storage before reporting success.
+
 ## 2.12.2
 
 ### Updated
