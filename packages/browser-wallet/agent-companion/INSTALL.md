@@ -32,7 +32,7 @@ Ask the agent for a payment, for example "Pay 1 CCD to MY_OTHER_ADDRESS". The re
 
 ## Connect an agent on the web or a phone
 
-Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay passes their requests on to the wallet. Use it on Testnet for now.
+Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay passes their requests on to the wallet. It works on Testnet and Mainnet. Start on Testnet.
 
 1. In the settings of your agent app, add a custom connector with the address `https://relay.agent-os-protocol.com/mcp`.
 2. Connect it. A page opens and shows a code.
@@ -61,4 +61,6 @@ On 31 December 2026 builds of this version made 24 real transactions on the publ
 
 Three more Testnet payments went through a relay, two of them through `relay.agent-os-protocol.com`. Claude Code asked for the last one.
 
-Not tested yet: minting an Agent ID or a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, Claude or ChatGPT in a browser tab, and other agents.
+The relay connection was also checked on a simulated Mainnet.
+
+Not tested yet: minting an Agent ID or a real payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, Claude or ChatGPT in a browser tab, and other agents.

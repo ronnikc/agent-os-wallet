@@ -58,7 +58,7 @@ An agent in a browser tab or on a phone, for example Claude or ChatGPT, cannot r
 
 These rules are stricter than for a local agent, because the relay could change a request or invent one. You name the accounts that may be paid, you approve every payment, and at most 30 requests an hour are accepted. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
 
-The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, and it has been tested on Testnet only. The code is in `src/background/agent-relay.ts`.
+The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, for Testnet and Mainnet. Real payments have been tested on Testnet only. The code is in `src/background/agent-relay.ts`.
 
 ### Commands
 
