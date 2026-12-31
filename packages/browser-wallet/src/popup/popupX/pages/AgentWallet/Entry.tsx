@@ -44,6 +44,7 @@ export default function AgentEntry() {
         setOpen(undefined);
         setResume(false);
     };
+    const create = () => navigate(absoluteRoutes.settings.createAccount.path);
     return (
         <>
             <button
@@ -61,6 +62,8 @@ export default function AgentEntry() {
                     current={current.address}
                     accounts={confirmed.map((c) => ({ address: c.address, name: c.credName }))}
                     close={close}
+                    resume={resume}
+                    create={create}
                     review={canReview ? () => setOpen('review') : undefined}
                 />
             )}
@@ -74,7 +77,7 @@ export default function AgentEntry() {
                     call={send}
                     close={close}
                     resume={resume}
-                    create={() => navigate(absoluteRoutes.settings.createAccount.path)}
+                    create={create}
                 />
             )}
         </>

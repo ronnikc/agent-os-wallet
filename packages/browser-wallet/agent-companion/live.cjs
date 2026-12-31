@@ -27,7 +27,7 @@ const tools = [
     {
         name: 'get_budget',
         description:
-            'Read the network, the assets with their decimals and the remaining limits. Call this before proposing a payment.',
+            'Read the network, your Agent ID, the assets with their decimals and the remaining limits. Call this before proposing a payment.',
         inputSchema: { type: 'object', additionalProperties: false, properties: {} },
     },
     {

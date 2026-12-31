@@ -171,6 +171,15 @@ async function main() {
     await wallet('settle', { id: sixth.id, outcome: 'finalized', block });
     assert.equal(await spent(), '4000000');
 
+    // The public registry record reaches the agent, and nothing else fits into it.
+    const agentId = { token: '6283', contract: '<10082,0>', owner: shop };
+    await wallet('configure', { profile: { ...profile, agentId } });
+    assert.deepEqual((await agent('get_budget')).agentId, agentId);
+    for (const bad of [{ ...agentId, token: 'x' }, { ...agentId, note: 'hi' }, { ...agentId, owner: 'x' }, null])
+        await assert.rejects(wallet('configure', { profile: { ...profile, agentId: bad } }), /invalid_/);
+    await wallet('configure', { profile });
+    assert.equal((await agent('get_budget')).agentId, undefined);
+
     // Daily, lifetime and count limits, including the UTC rollover and edits.
     await wallet('configure', { profile });
     await assert.rejects(agent('propose_payment', { ...order, order: 'seven' }), /over_limit/);

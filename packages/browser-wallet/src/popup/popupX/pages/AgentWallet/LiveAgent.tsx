@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAtomValue } from 'jotai';
 import { AccountAddress, AccountInfo, CcdAmount } from '@concordium/web-sdk';
-import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { InternalMessageType } from '@messaging';
 import { popupMessageHandler } from '@popup/shared/message-handler';
@@ -28,10 +27,14 @@ import {
     release,
     settle,
 } from './live';
+import Identity, { explorerLink } from './Identity';
+import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
+import { registryOf } from './registry';
 import { Amount, Robot, Row } from './parts';
 
 const views = {
+    identity: 'Agent ID',
     start: 'Connect your agent',
     limits: 'Spending limits',
     confirm: 'Permissions',
@@ -193,16 +196,22 @@ type Props = {
     accounts: { address: string; name: string }[];
     current: string;
     close: () => void;
+    /** Chrome closed the window to ask for a permission while the owner was connecting an agent. */
+    resume?: boolean;
     review?: () => void;
+    create: () => void;
 };
-export default function LiveAgent({ accounts, current, close, review }: Props) {
+export default function LiveAgent({ accounts, current, close, resume, review, create }: Props) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
+    const registry = registryOf(network.genesisHash);
     const isMainnet = network.genesisHash === mainnet.genesisHash;
     const others = accounts.filter((a) => a.address !== current);
     const [view, setView] = useState<View>('start');
     const [state, setState] = useState<LiveState>();
+    const [ids, setIds] = useState<AgentId[]>([]);
     const [name, setName] = useState('');
+    const [loaded, setLoaded] = useState(false);
     const [taken, setTaken] = useState(false);
     const [instructions, setInstructions] = useState('');
     const [copied, setCopied] = useState('');
@@ -225,11 +234,20 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const grant = state?.grant ?? undefined;
     const usable = grant && grant.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
-    const info: AccountInfo | undefined = useAsyncMemo(
-        () => client.getAccountInfo(AccountAddress.fromBase58(grant?.payer ?? payer)),
-        () => undefined,
-        [client, grant?.payer ?? payer, view === 'home', state?.epoch]
-    );
+    const holder = grant?.payer ?? payer;
+    const [balance, setBalance] = useState<{ holder: string; info: AccountInfo }>();
+    // An answer about another account can arrive late. Never show it for this one.
+    const info = balance?.holder === holder ? balance.info : undefined;
+    useEffect(() => {
+        let stopped = false;
+        client.getAccountInfo(AccountAddress.fromBase58(holder)).then(
+            (next) => !stopped && setBalance({ holder, info: next }),
+            () => undefined
+        );
+        return () => {
+            stopped = true;
+        };
+    }, [client, holder, view === 'home', state?.epoch]);
 
     function go(page: View) {
         setView(page);
@@ -273,13 +291,23 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         let cancelled = false;
         (async () => {
             liveInstructions().then(setInstructions, () => setError('Cannot prepare the instructions.'));
-            if (!hostReady()) return;
-            const next = await callCompanion('status').catch(() => undefined);
-            if (cancelled || !next?.grant) return;
+            const saved = await loadIds(network.genesisHash);
+            const next = hostReady() ? await callCompanion('status').catch(() => undefined) : undefined;
+            if (cancelled) return;
+            setIds(saved);
+            const ready = saved.find((id) => isComplete(id) && accounts.some((a) => a.address === id.payer));
+            if (ready) setPayer(ready.payer);
+            if (!next?.grant) {
+                // A new agent gets its ID first. The owner can skip that.
+                if (!ready && !resume) go('identity');
+                return;
+            }
             setState(next);
             setSession(await automatic({ action: 'status' }));
             go('home');
-        })().catch(() => setError('Cannot read the saved connection.'));
+        })()
+            .catch(() => setError('Cannot read the saved connection.'))
+            .finally(() => setLoaded(true));
         return () => {
             cancelled = true;
             node?.close();
@@ -296,7 +324,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         go('confirm');
     }
     // Wait for the agent to finish its setup, then show its request.
-    const waiting = view === 'start' && !grant && hostReady();
+    const waiting = loaded && view === 'start' && !grant && hostReady();
     useEffect(() => {
         if (!waiting) return undefined;
         let stopped = false;
@@ -383,6 +411,12 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
         setAsset('CCD');
         go('limits');
     }
+    /** The finished Agent ID that names this account as its payer. The newest one comes first. */
+    function agentIdOf(address: string) {
+        const id = ids.find((i) => isComplete(i) && i.payer === address);
+        if (!id?.token || !registry) return undefined;
+        return { token: id.token, contract: `<${registry.index},${registry.subindex}>`, owner: id.owner };
+    }
     const latest = state?.orders[0];
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
@@ -391,11 +425,29 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
 
+    const copyInstructions = (title: string, primary = false) =>
+        button(
+            copied || title,
+            async () => {
+                try {
+                    await navigator.clipboard.writeText(instructions);
+                } catch {
+                    throw new Error(
+                        `Could not copy. ${primary ? 'Open the instructions below and copy them.' : 'Try again.'}`
+                    );
+                }
+                setCopied('Copied. Copy again');
+                if (!hostReady()) await allowHost('live');
+            },
+            primary,
+            !instructions
+        );
     function status() {
         if (!active) return 'Paused';
         if (!grant.rules.automatic) return 'You approve each payment';
         return paysItself ? 'Pays automatically' : 'Automatic payments are off';
     }
+    const agentId = agentIdOf(usable ? grant.payer : payer);
     const passcodeInput = (
         <label>
             Wallet passcode
@@ -411,6 +463,45 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
 
     function body() {
         switch (view) {
+            case 'identity':
+                return (
+                    registry && (
+                        <Identity
+                            accounts={accounts}
+                            current={current}
+                            payer={usable ? grant.payer : undefined}
+                            registry={registry}
+                            ids={ids}
+                            change={setIds}
+                            next={(id) => {
+                                if (!usable)
+                                    return {
+                                        text: 'Connect your agent',
+                                        go: async () => {
+                                            // The first one in the list is the one that a new agent gets.
+                                            await saveId(id);
+                                            setIds(await loadIds(network.genesisHash));
+                                            setPayer(id.payer);
+                                            go('start');
+                                        },
+                                    };
+                                if (id.payer !== grant.payer || id.token === grant.agentId?.token) return undefined;
+                                return {
+                                    text: `Use this ID for ${grant.name}`,
+                                    go: async () => {
+                                        const { paused, ...profile } = grant;
+                                        await send('configure', {
+                                            profile: { ...profile, agentId: agentIdOf(id.payer) },
+                                        });
+                                        go('home');
+                                    },
+                                };
+                            }}
+                            skip={usable ? undefined : () => go('start')}
+                            create={create}
+                        />
+                    )
+                );
             case 'start':
                 return (
                     <>
@@ -419,20 +510,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                             <h3>Your agent does the setup</h3>
                             <p>Copy the instructions and paste them into the AI agent on this computer.</p>
                         </section>
-                        {button(
-                            copied || 'Copy instructions',
-                            async () => {
-                                try {
-                                    await navigator.clipboard.writeText(instructions);
-                                } catch {
-                                    throw new Error('Could not copy. Open the instructions below and copy them.');
-                                }
-                                setCopied('Copied. Copy again');
-                                if (!hostReady()) await allowHost('live');
-                            },
-                            true,
-                            !instructions
-                        )}
+                        {copyInstructions('Copy instructions', true)}
                         <section>
                             <ol>
                                 <li>
@@ -443,6 +521,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                 <li>Come back here and approve the connection.</li>
                             </ol>
                         </section>
+                        {!grant && jump('Agent ID', 'identity')}
                         {!grant && copied && <small role="status">Waiting for your agent…</small>}
                         <details>
                             <summary>Read the instructions</summary>
@@ -580,6 +659,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                     {rules.automatic ? 'Automatic, without asking' : 'You approve each one'}
                                 </Row>
                                 {usable && <Row title="Pays from">{short(grant.payer)}</Row>}
+                                {agentId && <Row title="Agent ID">#{agentId.token}</Row>}
                                 {Object.entries(rules.assets).map(([a, c]) => (
                                     <React.Fragment key={a}>
                                         <Row title="Per payment, up to">
@@ -624,6 +704,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                                             network: network.genesisHash,
                                             client: agent,
                                             rules,
+                                            ...(agentId ? { agentId } : {}),
                                         },
                                     });
                                     go('home');
@@ -635,6 +716,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                             <div className="aw-grid">
                                 {jump('Change limits', 'limits')}
                                 {usable ? jump('Cancel', 'home') : button('Not now', close)}
+                                {!usable && copyInstructions('Copy instructions')}
                             </div>
                         </>
                     )
@@ -683,6 +765,19 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
                             {info && <Row title="CCD available">{microCcd(info.accountAvailableBalance)}</Row>}
+                            <Row title="Agent ID">
+                                {grant.agentId && registry ? (
+                                    <a
+                                        href={explorerLink(registry, grant.agentId.token)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        #{grant.agentId.token} ↗
+                                    </a>
+                                ) : (
+                                    'None yet'
+                                )}
+                            </Row>
                             {Object.entries(grant.rules.assets).map(([a, c]) => (
                                 <Row title={`${a} today`} key={a}>
                                     {fromUnits(state?.books[a]?.today ?? '0', c.decimals)} /{' '}
@@ -703,6 +798,7 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                         <div className="aw-grid">
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
+                            {jump('Agent ID', 'identity')}
                             {jump('Setup instructions', 'start')}
                             {jump('Revoke access', 'revoke')}
                         </div>
@@ -875,9 +971,9 @@ export default function LiveAgent({ accounts, current, close, review }: Props) {
                 </button>
             </div>
             <h2 id="aw-heading">{views[view]}</h2>
-            {body()}
+            {loaded ? body() : <p role="status">Loading…</p>}
             {error && <p role="alert">{error}</p>}
-            {view !== fallback && view !== 'confirm' && (
+            {loaded && view !== fallback && view !== 'confirm' && (view !== 'identity' || usable) && (
                 <button className="aw-return" type="button" disabled={busy} onClick={() => go(fallback)}>
                     {fallback === 'home' ? 'Return to dashboard' : 'Back'}
                 </button>

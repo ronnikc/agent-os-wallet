@@ -9,14 +9,32 @@ They use different directories, native hosts and journals. Simulated and real sp
 
 ## Live payments
 
-The owner does two things: paste one message into the agent and approve the connection in the wallet.
+The owner gives the agent an ID, pastes one message into the agent and approves the connection in the wallet.
 
 1.  Load the wallet in Chrome, create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment.
-2.  Select the robot icon, then **Copy instructions**, and paste them into an agent that can run commands on this computer.
-3.  The agent downloads `agent-companion.cjs`, compares its checksum with the one in the instructions and runs `setup`. It needs Node 22.16 or newer and nothing else.
-4.  Open the wallet again, check the account and the limits, and select **Approve connection**. To let the agent pay without a click, select **Change limits** first. See [Automatic payments](#automatic-payments).
+2.  Select the robot icon and create the [Agent ID](#agent-id), or select **Skip for now**.
+3.  Select **Connect your agent**, then **Copy instructions**, and paste them into an agent that can run commands on this computer.
+4.  The agent downloads `agent-companion.cjs`, compares its checksum with the one in the instructions and runs `setup`. It needs Node 22.16 or newer and nothing else.
+5.  Open the wallet again, check the account and the limits, and select **Approve connection**. To let the agent pay without a click, select **Change limits** first. See [Automatic payments](#automatic-payments).
 
 The wallet computes the checksum from the copy of the companion in its own package, so the instructions always match the build. The download address is set in `live.ts` and must serve the file that `package.cjs` writes.
+
+### Agent ID
+
+An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows publicly who owns the agent and which account pays for it. The owner account signs, the paying account is a separate one.
+
+1.  **Sign the Agent Card.** The wallet signs a small public file with the name of the agent and its owner. [Agent OS Protocol](https://agent-os-protocol.com) hosts it at `lobby.agent-os-protocol.com/agent-cards/…`. The wallet reads the file back and accepts only the exact bytes. You can also give the address and SHA-256 of a card that you host, or go without a card.
+2.  **Mint the Agent ID.** The registry stores the address and the SHA-256 of the card, so a changed card can be noticed by everyone.
+3.  **Let the account pay for this agent.** The paying account signs a message for the registry and the owner account sends it. This step is left out if both are the same account.
+
+**Create another Agent ID** starts the same steps for the next agent. **I already have an Agent ID** uses one that was made in another app, if one of your accounts owns it.
+
+-   On Mainnet the sponsor service of Concordium pays both transactions. The wallet checks its answer against the request, byte by byte. If the service does not answer, nothing is sent. The wallet never switches to a paid transaction.
+-   On Testnet there is no sponsor. The owner pays about 39 CCD for the mint and 34 CCD for the link.
+-   The wallet works only with the registry contracts and the exact contract code that are pinned in `registry.ts`. After an upgrade of the registry it refuses until the new code was reviewed.
+-   The hash of the transaction is stored before it is sent. You can close the wallet and come back. It never sends a second one while the first is open.
+-   The name, the card and both addresses are public. Limits and payments are not. An Agent ID cannot be deleted.
+-   The ID does not limit spending. The permissions in the wallet do. The agent sees its ID in `get_budget`.
 
 ### Automatic payments
 
@@ -47,7 +65,7 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 
 | Tool              | Purpose                                                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `get_budget`      | Network, assets, decimals and remaining limits                                                                            |
+| `get_budget`      | Network, Agent ID, assets, decimals and remaining limits                                                                  |
 | `propose_payment` | Ask for a payment: `order`, `origin`, `payTo`, `asset` and `amount` in atomic units. 1 CCD is `"1000000"`                 |
 | `payment_status`  | `pending`, `approved`, `submitted`, `finalized`, `failed`, `declined`, `cancelled` or `expired`. Only `finalized` is paid |
 | `cancel_proposal` | Withdraw a proposal that was not approved yet                                                                             |
@@ -68,7 +86,8 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 -   While automatic payments are on, the key of the agent account is in the memory of the browser. Keep only what the agent may spend in that account.
 -   The merchant origin is a claim made by the agent. The wallet shows it but cannot verify it. Check the recipient address.
 -   Payments are plain transfers. This version does not settle x402 invoices with a merchant.
--   It does not register an agent in the CIS-8004 registry or bind a payer to it.
+-   The wallet cannot revoke, transfer or edit an Agent ID yet. The [registry dashboard](https://agent-registry.concordium.com/dashboard) shows it.
+-   The host of the Agent Card can lose or replace the file. The hash in the registry then no longer matches.
 -   Daily and lifetime limits are counted by the companion for your operating system user. For automatic payments the wallet counts them too. Neither protects against malware that can read the memory or the profile of your browser.
 
 Run `node live-verify.cjs` to check the companion.

@@ -6,6 +6,7 @@ import {
     CcdAmount,
     ConcordiumGRPCClient,
     ContractAddress,
+    convertEnergyToMicroCcd,
     Energy,
     Parameter,
     ReceiveName,
@@ -16,21 +17,39 @@ import {
 } from '@concordium/web-sdk';
 
 export interface Registry {
+    network: 'mainnet' | 'testnet';
     genesis: string;
     index: bigint;
     subindex: bigint;
     module: string;
     nonceEncoding: 'tagged' | 'raw';
+    /** Concordium pays the network fees of the owner through this account. Without it the owner pays. */
+    sponsor?: string;
+    dashboard: string;
 }
 
 // A profile is a build-time choice. Never select a parser based on the size of an untrusted response.
 export const officialRegistry: Registry = {
+    network: 'mainnet',
     genesis: '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478',
     index: BigInt(10082),
     subindex: BigInt(0),
     module: 'ba03e95330de2ad70cb8551d132bc7afe291b22068172a44e3a00dc09b63855f',
     nonceEncoding: 'tagged',
+    sponsor: '3z9dkoTnLi2HEZvjnmKrMec2Gk2NKcEhdi4PugDWzP4GQtZiFa',
+    dashboard: 'https://agent-registry.concordium.com/dashboard',
 };
+// The sponsor service answers for Mainnet only, so on Testnet the owner pays with test CCD.
+export const testnetRegistry: Registry = {
+    network: 'testnet',
+    genesis: '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796',
+    index: BigInt(12802),
+    subindex: BigInt(0),
+    module: 'e69e11feec4a46c9167be3b08ff7ea9f7b1cf294499ae7adecbe8d6de4ce3c8e',
+    nonceEncoding: 'tagged',
+    dashboard: 'https://testnet-agent-registry.concordium.com/dashboard',
+};
+export const registryOf = (genesis: string) => [officialRegistry, testnetRegistry].find((r) => r.genesis === genesis);
 
 function ensure(valid: unknown): asserts valid {
     if (!valid) throw new Error('The registry response did not match the selected account, network or operation.');
@@ -143,59 +162,65 @@ export async function bindingBytes(binding: Binding, payerInfo: AccountInfo, sig
     ]).toString('hex');
 }
 
-export async function finalizedBinding(client: ConcordiumGRPCClient, registry: Registry, token: bigint) {
+const tokenBytes = (token: bigint) => Buffer.concat([Buffer.from([8]), u64(token)]);
+/** The token ID as explorers write it. */
+export const tokenHex = (token: bigint) => u64(token).toString('hex');
+
+/** Check that the selected node serves the pinned contract, and return the block that was checked. */
+async function pinned(client: ConcordiumGRPCClient, registry: Registry) {
     const { genesisBlock, lastFinalizedBlock } = await client.getConsensusStatus();
     ensure(genesisBlock.toString() === registry.genesis);
     const contract = ContractAddress.create(registry.index, registry.subindex);
-    const instance = await client.getInstanceInfo(contract, lastFinalizedBlock);
-    ensure(instance.sourceModule.toString() === registry.module);
-    const parameter = Parameter.fromHexString(Buffer.concat([Buffer.from([8]), u64(token)]).toString('hex'));
-    async function read(name: string) {
+    const { sourceModule } = await client.getInstanceInfo(contract, lastFinalizedBlock);
+    if (sourceModule.toString() !== registry.module)
+        throw new Error('The Agent Registry was changed. This version of the wallet does not support it yet.');
+    return { contract, block: lastFinalizedBlock };
+}
+
+/**
+ * Read who owns an Agent ID and which account pays for it, all from one finalized block. Ownership comes from the
+ * CIS-2 balance, because the full agent record of the live contract has more fields than the published standard.
+ */
+export async function finalizedBinding(
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    token: bigint,
+    owner: AccountAddress.Type
+) {
+    const { contract, block } = await pinned(client, registry);
+    async function read(name: string, parameter: Buffer) {
         const r = await client.invokeContract(
-            { contract, parameter, method: ReceiveName.fromString(`CIS-8004.${name}`) },
-            lastFinalizedBlock
+            {
+                contract,
+                parameter: Parameter.fromHexString(parameter.toString('hex')),
+                method: ReceiveName.fromString(`CIS-8004.${name}`),
+            },
+            block
         );
         ensure(r.tag === 'success' && r.returnValue);
         return Buffer.from(ReturnValue.toBuffer(r.returnValue));
     }
-    const [wallet, nonce, view] = await Promise.all([
-        read('getAgentWallet'),
-        read('getAgentWalletNonce'),
-        read('agentOf'),
+    const id = tokenBytes(token);
+    const [balance, wallet, nonce] = await Promise.all([
+        read(
+            'balanceOf',
+            Buffer.concat([Buffer.from([1, 0]), id, Buffer.from([0]), Buffer.from(AccountAddress.toBuffer(owner))])
+        ),
+        read('getAgentWallet', id),
+        read('getAgentWalletNonce', id),
     ]);
+    // One result, and an amount of 0 or 1 for a non-fungible token.
+    ensure(balance.length === 3 && balance[0] === 1 && balance[1] === 0 && balance[2] <= 1);
     ensure((wallet.length === 1 && wallet[0] === 0) || (wallet.length === 33 && wallet[0] === 1));
-    // Decode the native-agent subset of AgentView. Reject unsupported external references.
-    ensure(view.length >= 41 && view[0] === 8 && read64(view, 1) === token);
-    let offset = 41;
-    const option = () => {
-        const tag = view[offset];
-        offset += 1;
-        ensure(tag === 0 || tag === 1);
-        return tag === 1;
-    };
-    if (option()) {
-        const size = view.readUInt32LE(offset);
-        ensure(size <= 4096);
-        offset += 4 + size;
-    }
-    if (option()) offset += 32;
-    ensure(!option() && view.subarray(offset, offset + wallet.length).equals(wallet));
-    offset += wallet.length;
-    ensure(view[offset] === 0 && view.length === offset + 11 && view[offset + 9] === 0 && view[offset + 10] === 0);
     return {
-        owner: AccountAddress.fromBuffer(Uint8Array.from(view.subarray(9, 41)).buffer).address,
+        owned: balance[2] === 1,
         payer: wallet[0] ? AccountAddress.fromBuffer(Uint8Array.from(wallet.subarray(1)).buffer).address : undefined,
         nonce: parseNonce(nonce, registry.nonceEncoding),
-        block: lastFinalizedBlock.toString(),
+        block: block.toString(),
     };
 }
 
-export function registryUpdate(
-    profile: Registry,
-    name: 'register' | 'setAgentWallet',
-    message: string,
-    energy: bigint
-) {
+export function registryUpdate(profile: Registry, name: Entrypoint, message: string, energy: bigint) {
     ensure(energy > BigInt(0) && energy <= BigInt(100000) && /^(?:[a-f0-9]{2})+$/.test(message));
     return Transaction.updateContract(
         {
@@ -208,11 +233,14 @@ export function registryUpdate(
     );
 }
 
-export function mintRequest(
+export type Card = { url: string; hash?: string };
+type Entrypoint = 'register' | 'setAgentWallet';
+export function sponsorRequest(
     registry: Registry,
+    name: Entrypoint,
+    message: string,
     sender: AccountAddress.Type,
-    nonce: number,
-    card?: { url: string; hash?: string }
+    nonce: number
 ) {
     ensure(Number.isSafeInteger(nonce) && nonce > 0);
     ensure(Number.isSafeInteger(Number(registry.index)) && Number.isSafeInteger(Number(registry.subindex)));
@@ -226,15 +254,17 @@ export function mintRequest(
                 type: 'update',
                 amount: 0,
                 address: { index: Number(registry.index), subindex: Number(registry.subindex) },
-                receiveName: 'CIS-8004.register',
-                message: registrationBytes(card),
+                receiveName: `CIS-8004.${name}`,
+                message,
             },
         },
     };
 }
+export const mintRequest = (registry: Registry, sender: AccountAddress.Type, nonce: number, card?: Card) =>
+    sponsorRequest(registry, 'register', registrationBytes(card), sender, nonce);
 
 export async function checkSponsorship(
-    expected: ReturnType<typeof mintRequest>,
+    expected: ReturnType<typeof sponsorRequest>,
     response: unknown,
     sponsor: AccountInfo,
     now: Date
@@ -251,7 +281,7 @@ export async function checkSponsorship(
     const { payload } = expected.payload;
     const original = registryUpdate(
         { ...officialRegistry, index: BigInt(payload.address.index), subindex: BigInt(payload.address.subindex) },
-        'register',
+        payload.receiveName === 'CIS-8004.register' ? 'register' : 'setAgentWallet',
         payload.message,
         BigInt(expected.payload.header.executionEnergyAmount)
     );
@@ -272,45 +302,34 @@ export async function checkSponsorship(
     return tx;
 }
 
+/** Read the new token ID from the events of a finalized registration. The registry logs mint, details and payer. */
 export function registeredToken(events: string[], owner: AccountAddress.Type) {
-    const matches = events.filter((e) => /^f008[0-9a-f]{80}$/.test(e));
-    ensure(matches.length === 1);
-    const receipt = Buffer.from(matches[0], 'hex');
-    ensure(receipt.subarray(10).equals(Buffer.from(AccountAddress.toBuffer(owner))));
-    const initial = `f5${matches[0].slice(2, 20)}01${matches[0].slice(20)}`;
-    ensure(events.filter((e) => e.startsWith('f5')).length === 1 && events.includes(initial));
-    return read64(receipt, 2);
+    const who = Buffer.from(AccountAddress.toBuffer(owner)).toString('hex');
+    const registered = events.filter((e) => /^f008[0-9a-f]{16}/.test(e));
+    ensure(registered.length === 1 && registered[0].slice(20, 84) === who);
+    const id = registered[0].slice(2, 20);
+    const only = (prefix: string, start: string) => {
+        const found = events.filter((e) => e.startsWith(prefix));
+        return found.length === 1 && found[0].startsWith(start);
+    };
+    // One token goes to the owner, and the contract first lets the owner account pay.
+    ensure(only('fe', `fe${id}0100${who}`) && only('f5', `f5${id}01${who}`));
+    return read64(Buffer.from(id, 'hex'), 1);
 }
 
-// Maintainer integration boundary. Only the trusted wallet may supply the pinned profile and sponsor.
-// Never call this from an MCP tool. Even a preflight discloses the owner and URL to the sponsor.
-export async function prepareRegistration(
-    client: ConcordiumGRPCClient,
-    registry: Registry,
-    sender: AccountAddress.Type,
-    sponsor: AccountAddress.Type,
-    card?: { url: string; hash?: string }
-) {
-    const { genesisBlock, lastFinalizedBlock } = await client.getConsensusStatus();
-    ensure(genesisBlock.toString() === registry.genesis && !AccountAddress.isAlias(sender, sponsor));
-    const contract = ContractAddress.create(registry.index, registry.subindex);
-    const info = await client.getInstanceInfo(contract, lastFinalizedBlock);
-    ensure(info.sourceModule.toString() === registry.module);
-    const { nonce, allFinal } = await client.getNextAccountNonce(sender);
-    ensure(allFinal);
-    const expected = mintRequest(registry, sender, Number(nonce.value), card);
-    const sponsorInfo = await client.getAccountInfo(sponsor, lastFinalizedBlock);
-    ensure(AccountAddress.equals(sponsorInfo.accountAddress, sponsor));
-    const response = await fetch('https://registry-sponsor-service.concordium.com/sponsor', {
+const sponsorService = 'https://registry-sponsor-service.concordium.com/sponsor';
+async function requestSponsorship(expected: ReturnType<typeof sponsorRequest>, sponsor: AccountInfo) {
+    const response = await fetch(sponsorService, {
         method: 'POST',
         credentials: 'omit',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(expected),
-        signal: AbortSignal.timeout(10000),
-    });
-    ensure(response.ok && response.body);
+        signal: AbortSignal.timeout(20000),
+    }).catch(() => undefined);
+    if (!response?.ok || !response.body)
+        throw new Error('The Concordium sponsor service does not answer. Nothing was sent. Try again later.');
     const reader = response.body.getReader();
     const chunks: Buffer[] = [];
     let length = 0;
@@ -325,10 +344,65 @@ export async function prepareRegistration(
     } finally {
         await reader.cancel();
     }
-    return checkSponsorship(expected, JSON.parse(Buffer.concat(chunks).toString('utf8')), sponsorInfo, new Date());
+    return checkSponsorship(expected, JSON.parse(Buffer.concat(chunks).toString('utf8')), sponsor, new Date());
 }
 
-// Return the exact operation for a separate owner review. No fee fallback or submission here.
+/** The owner pays only where nobody sponsors, and never more than this. A mint or a new payer uses about 2300. */
+const ownerEnergy = BigInt(6000);
+
+/**
+ * Prepare one registry call for the owner to sign. On Mainnet the sponsor signs first, and there is no fallback that
+ * the owner pays. Only the wallet calls this, never an MCP tool.
+ */
+async function prepareCall(
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    owner: AccountAddress.Type,
+    name: Entrypoint,
+    message: string
+): Promise<Transaction.Signable> {
+    const { contract, block } = await pinned(client, registry);
+    const { nonce, allFinal } = await client.getNextAccountNonce(owner);
+    if (!allFinal) throw new Error('Another transaction of the owner account is still open. Try again in a moment.');
+    if (registry.sponsor) {
+        const sponsor = AccountAddress.fromBase58(registry.sponsor);
+        ensure(!AccountAddress.isAlias(owner, sponsor));
+        const info = await client.getAccountInfo(sponsor, block);
+        ensure(AccountAddress.equals(info.accountAddress, sponsor));
+        return requestSponsorship(sponsorRequest(registry, name, message, owner, Number(nonce.value)), info);
+    }
+    const trial = await client.invokeContract({
+        invoker: owner,
+        contract,
+        method: ReceiveName.fromString(`CIS-8004.${name}`),
+        parameter: Parameter.fromHexString(message),
+        energy: Energy.create(ownerEnergy),
+    });
+    if (trial.tag !== 'success') throw new Error('The Agent Registry would refuse this. Nothing was sent.');
+    const expiry = TransactionExpiry.fromDate(new Date(Date.now() + 600000));
+    return registryUpdate(registry, name, message, ownerEnergy).addMetadata({ sender: owner, nonce, expiry }).build();
+}
+
+/** The most that the owner pays for one registry call. Undefined where Concordium sponsors it. */
+export async function ownerFee(client: ConcordiumGRPCClient, registry: Registry) {
+    if (registry.sponsor) return undefined;
+    const call = registryUpdate(
+        registry,
+        'register',
+        registrationBytes({ url: `https://a.b/${'x'.repeat(200)}` }),
+        ownerEnergy
+    );
+    return convertEnergyToMicroCcd(Transaction.getEnergyCost(call), await client.getBlockChainParameters());
+}
+
+export const prepareRegistration = (
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    owner: AccountAddress.Type,
+    card?: Card
+) => prepareCall(client, registry, owner, 'register', registrationBytes(card));
+
+/** Let another account pay for this agent. That account signs its consent and the owner sends the call. */
 export async function prepareBinding(
     client: ConcordiumGRPCClient,
     registry: Registry,
@@ -337,35 +411,12 @@ export async function prepareBinding(
     payer: AccountAddress.Type,
     sign: AccountSigner['sign']
 ) {
-    const before = await finalizedBinding(client, registry, token);
-    // Only a new registration with its initial owner binding is in scope. Never rotate silently.
-    ensure(before.owner === owner.address && before.payer === owner.address);
-    const payerInfo = await client.getAccountInfo(payer);
-    const deadline = BigInt(Date.now() + 600000);
+    const before = await finalizedBinding(client, registry, token, owner);
+    if (!before.owned) throw new Error('This account does not own the Agent ID.');
     const message = await bindingBytes(
-        { registry, token, owner, payer, nonce: before.nonce, deadline },
-        payerInfo,
+        { registry, token, owner, payer, nonce: before.nonce, deadline: BigInt(Date.now() + 600000) },
+        await client.getAccountInfo(payer),
         sign
     );
-    const after = await finalizedBinding(client, registry, token);
-    ensure(
-        before.owner === after.owner &&
-            before.payer === after.payer &&
-            before.nonce === after.nonce &&
-            BigInt(Date.now()) < deadline
-    );
-    const energy = BigInt(100000);
-    const result = await client.invokeContract({
-        invoker: owner,
-        contract: ContractAddress.create(registry.index, registry.subindex),
-        method: ReceiveName.fromString('CIS-8004.setAgentWallet'),
-        parameter: Parameter.fromHexString(message),
-        energy: Energy.create(energy),
-    });
-    ensure(result.tag === 'success');
-    return {
-        deadline,
-        operation: registryUpdate(registry, 'setAgentWallet', message, energy),
-        energyUsed: result.usedEnergy,
-    };
+    return prepareCall(client, registry, owner, 'setAgentWallet', message);
 }

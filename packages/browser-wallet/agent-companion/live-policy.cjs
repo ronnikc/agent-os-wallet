@@ -85,7 +85,14 @@ function book(state, asset, now) {
     return b;
 }
 function configure(state, input, now) {
-    fields(input, ['name', 'payer', 'network', 'client', 'rules']);
+    const { agentId, ...required } = input;
+    fields(required, ['name', 'payer', 'network', 'client', 'rules']);
+    if (agentId !== undefined) {
+        // Public registry data that the wallet read from the chain. The agent may show it to a merchant.
+        fields(agentId, ['token', 'contract', 'owner']);
+        requireThat(/^\d{1,20}$/.test(agentId.token) && /^<\d{1,10},0>$/.test(agentId.contract), 'invalid_agent_id');
+        address(agentId.owner);
+    }
     requireThat(typeof input.name === 'string' && input.name.trim() && input.name.length <= 40, 'invalid_name');
     requireThat(typeof input.network === 'string' && Object.hasOwn(networks, input.network), 'unsupported_network');
     address(input.payer);

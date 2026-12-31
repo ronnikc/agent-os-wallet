@@ -68,7 +68,9 @@ export async function reviewMint(address: string, url: string, hash?: string) {
     token.writeUInt32LE(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
     const id = token.toString('hex');
     const who = Buffer.from(AccountAddress.toBuffer(sender)).toString('hex');
-    return String(registeredToken([`f008${id}${who}`, `f508${id}01${who}`], sender));
+    return String(
+        registeredToken([`fe08${id}0100${who}`, `f008${id}${who}${'00'.repeat(11)}`, `f508${id}01${who}`], sender)
+    );
 }
 export async function reviewBinding(token: string, address: string, payerAddress: string) {
     const owner = AccountAddress.fromBase58(address);

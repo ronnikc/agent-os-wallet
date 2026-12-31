@@ -68,6 +68,7 @@ function service({ load, save, client, now = Date.now }) {
         return {
             network: policy.networks[grant.network],
             payer: grant.payer,
+            ...(grant.agentId ? { agentId: grant.agentId } : {}),
             paused: Boolean(grant.paused),
             approval: approval(now()),
             fees: 'Network fees are paid in CCD and count towards the daily and total CCD limits.',

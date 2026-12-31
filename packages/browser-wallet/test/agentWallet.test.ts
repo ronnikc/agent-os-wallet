@@ -61,10 +61,11 @@ describe('Agent Wallet review', () => {
             },
         });
         expect(() => mintRequest(officialRegistry, owner, 0)).toThrow();
-        const events = [`f0${token}${bytes}`, `f5${token}${wallet}`];
+        const time = '00'.repeat(8);
+        const events = [`fe${token}0100${bytes}`, `f0${token}${bytes}000000${time}`, `f5${token}${wallet}${time}`];
         expect(registeredToken(events, owner)).toEqual(BigInt(5123));
         expect(() => registeredToken(events, payer)).toThrow();
-        expect(() => registeredToken(events.slice(0, 1), owner)).toThrow();
+        expect(() => registeredToken(events.slice(0, 2), owner)).toThrow();
         expect(() => registeredToken([...events, ...events], owner)).toThrow();
     });
     test('binding matches the Agent OS Protocol rotation vector and rejects aliases', () => {
@@ -93,7 +94,7 @@ describe('Agent Wallet review', () => {
     });
     test('read only from a pinned instance at one finalized block and reject stale ownership before signing', async () => {
         const reads: Record<string, string> = {
-            'CIS-8004.agentOf': `${token + bytes}000000${wallet}${'00'.repeat(11)}`,
+            'CIS-8004.balanceOf': '010001',
             'CIS-8004.getAgentWallet': wallet,
             'CIS-8004.getAgentWalletNonce': '010700000000000000',
         };
@@ -105,17 +106,20 @@ describe('Agent Wallet review', () => {
                 return { tag: 'success', returnValue: ReturnValue.fromHexString(reads[method.toString()]) };
             },
         } as unknown as ConcordiumGRPCClient;
-        expect(await finalizedBinding(client, officialRegistry, BigInt(5123))).toEqual({
-            owner: owner.address,
+        expect(await finalizedBinding(client, officialRegistry, BigInt(5123), owner)).toEqual({
+            owned: true,
             payer: owner.address,
             nonce: BigInt(7),
             block: 'block',
         });
         const sign = jest.fn();
-        await expect(prepareBinding(client, officialRegistry, BigInt(5123), payer, owner, sign)).rejects.toThrow();
+        reads['CIS-8004.balanceOf'] = '010000';
+        await expect(prepareBinding(client, officialRegistry, BigInt(5123), payer, owner, sign)).rejects.toThrow(
+            'does not own'
+        );
         expect(sign).not.toHaveBeenCalled();
-        reads['CIS-8004.getAgentWallet'] = '00';
-        await expect(finalizedBinding(client, officialRegistry, BigInt(5123))).rejects.toThrow();
+        reads['CIS-8004.getAgentWallet'] = '02';
+        await expect(finalizedBinding(client, officialRegistry, BigInt(5123), owner)).rejects.toThrow();
     });
     test('policy, concurrency, authorization, replay, lost receipts and restart', () => {
         expect(

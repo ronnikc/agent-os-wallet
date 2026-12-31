@@ -11,9 +11,18 @@ The Concordium Browser Wallet with the Agent Wallet, packaged as a separate test
 5. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
 6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay by hand. Fees count towards the daily and lifetime limits.
 
+## Give your agent an ID
+
+1. In the wallet, select the robot icon. Enter a name for the agent, then choose the owner account and the account the agent pays from.
+2. Select **Sign the Agent Card**. Agent OS Protocol hosts this small public file.
+3. Select **Mint the Agent ID** and wait about half a minute.
+4. Select **Let the account pay for this agent**.
+
+On Mainnet the sponsor service of Concordium pays for both transactions. On Testnet the owner account pays about 73 test CCD in total. The name and both addresses are public and stay in the registry. For the next agent select **Agent ID** and **Create another Agent ID**. You can also select **Skip for now** and do this later.
+
 ## Connect your agent
 
-1. In the wallet, select the robot icon and then **Copy instructions**.
+1. Select **Connect your agent** and then **Copy instructions**.
 2. Paste them into the AI agent on this computer. It does the rest. It may ask before it runs a command.
 3. Open the wallet again and select **Approve connection**.
 
@@ -37,6 +46,6 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 ## What has been tested
 
-On 31 December 2026 this build made six real CCD payments on the public Concordium Testnet, in Chromium on Linux with Claude Code as the agent. The test computer could not open the port of the Testnet node, so the wallet reached the chain through a local adapter to Concordium's public wallet proxy.
+On 31 December 2026 builds of this version made 24 real transactions on the public Concordium Testnet, in Chromium on Linux with Claude Code as the agent. They minted Agent ID 2399, linked it to a separate paying account and made 22 CCD payments, 12 of them automatic. The test computer could not open the port of the Testnet node, so the wallet reached the chain through a local adapter to Concordium's public services. The adapter could not do the trial run of a registry transaction and answered yes.
 
-Not tested yet: a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, and other agents.
+Not tested yet: minting an Agent ID or a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, and other agents.

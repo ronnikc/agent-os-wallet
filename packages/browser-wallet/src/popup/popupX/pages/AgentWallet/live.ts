@@ -21,12 +21,15 @@ export type LiveRules = {
     /** The wallet may pay within the limits without a click. Older grants do not have it. */
     automatic?: boolean;
 };
+/** The registry record that names the owner of the agent and the account it pays from. All of it is public. */
+export type LiveAgentId = { token: string; contract: string; owner: string };
 export type LiveGrant = {
     name: string;
     payer: string;
     network: string;
     client: string;
     rules: LiveRules;
+    agentId?: LiveAgentId;
     paused?: boolean;
 };
 export type LiveOrder = {
@@ -99,6 +102,13 @@ async function native(op: string, args: Record<string, unknown>, auth?: string, 
     const reply = await transport({ op, args, auth }).catch(() => undefined);
     if (!reply?.result) {
         const code = reply?.error;
+        // The wallet checks its own input before it asks, so a companion that does not know a field is an old one.
+        if (code === 'invalid_input' && op === 'configure')
+            throw new AgentError(
+                'companion',
+                'The companion on this computer is from an earlier version. Copy the setup instructions again and paste them into your agent.',
+                code
+            );
         throw new AgentError(
             'companion',
             code?.replace(/_/g, ' ') ?? 'The agent is not reachable on this computer.',
@@ -392,7 +402,7 @@ export const agentInstructions = (
    Never run a file with another checksum.
 5. Run: node <downloaded file> setup --agent NAME --extension ${extension}
    Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
-6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
+6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
 7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node <installed file> call TOOL JSON
 
 Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.`;
