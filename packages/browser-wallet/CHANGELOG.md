@@ -49,6 +49,10 @@
 
 -   Remove only the completed Web3 ID credential from temporary storage and wait for cleanup to finish.
 
+### Fixed
+
+-   Refresh displayed balances, amount validation and Send Max when account data or fees change. Never insert a negative maximum.
+
 ## 2.12.2
 
 ### Updated
