@@ -53,6 +53,10 @@
 
 -   Refresh displayed balances, amount validation and Send Max when account data or fees change. Never insert a negative maximum.
 
+### Fixed
+
+-   Retry interrupted transaction checks on the original network. Show an unknown status on timeout and allow a status check without submitting again.
+
 ## 2.12.2
 
 ### Updated
