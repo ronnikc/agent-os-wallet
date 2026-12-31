@@ -25,6 +25,10 @@
 
 -   Show a clipboard error if copying fails and confirm only successful writes.
 
+### Changed
+
+-   Show full origins in Connected sites, filter them by search and list the current connected site first.
+
 ## 2.12.2
 
 ### Updated
