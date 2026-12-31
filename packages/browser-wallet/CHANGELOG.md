@@ -13,6 +13,10 @@
 
 -   `sendSponsoredTransaction` no longer fails with "Site is not whitelisted" when given an `AccountAddress` object.
 
+### Fixed
+
+-   Continue wallet recovery when an identity provider cannot be reached. Report incomplete checks and offer a retry.
+
 ## 2.12.2
 
 ### Updated
