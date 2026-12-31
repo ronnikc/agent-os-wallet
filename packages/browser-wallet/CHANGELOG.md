@@ -75,6 +75,10 @@
 
 -   Show unavailable Web3 ID status separately from pending credentials and ignore outdated registry replies.
 
+### Fixed
+
+-   Show outgoing pending CCD transfers as debits and allow retrying failed transaction details.
+
 ## 2.12.2
 
 ### Updated
