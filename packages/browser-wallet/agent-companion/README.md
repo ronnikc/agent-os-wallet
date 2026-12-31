@@ -60,6 +60,10 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 
 Run `node live-verify.cjs` to check the companion.
 
+### Package a test build
+
+From the browser-wallet package run `yarn build:prod && node agent-companion/package.cjs OUTPUT_DIRECTORY`. The result has its own name and icon, both programs and the [install guide](INSTALL.md).
+
 ## Local Agent Wallet review
 
 Use a clean Chrome profile and a development build of the browser wallet on **Testnet**. Open a confirmed owner account on Home, select the robot next to the globe and then **Open offline review**. Use only disposable accounts and synthetic data. This is a protocol and UX review for maintainers. The simulation has no production entry point.
