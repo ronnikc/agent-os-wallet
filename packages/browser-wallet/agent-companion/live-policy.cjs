@@ -9,7 +9,9 @@ const networks = Object.freeze({
 });
 const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const reviewTime = 600000;
-const longestAutomatic = 31 * 86400000;
+const dayTime = 86400000;
+const longestAutomatic = 31 * dayTime;
+const fullJournal = 5000;
 /** Decode a Concordium address, base58check with version byte 1. Returns the 32 account bytes as hex. */
 function address(value) {
     requireThat(typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{50}$/.test(value), 'invalid_address');
@@ -142,7 +144,14 @@ function assess(state, o, now, fee = 0n) {
         'over_limit'
     );
 }
-function propose(state, args, now) {
+/** Forget old requests that were never approved, so an agent cannot fill the journal. What was paid stays. */
+function tidy(state, now) {
+    const over = ['cancelled', 'declined', 'expired'];
+    if (Object.keys(state.orders).length < fullJournal / 5) return;
+    for (const o of Object.values(state.orders))
+        if (over.includes(o.status) && !o.fee && o.created <= now - dayTime) delete state.orders[o.id];
+}
+function propose(state, args, now, perHour = Infinity) {
     fields(args, ['order', 'origin', 'payTo', 'asset', 'amount']);
     requireThat(typeof args.order === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(args.order), 'invalid_order');
     merchantOrigin(args.origin);
@@ -159,7 +168,10 @@ function propose(state, args, now) {
         );
         return existing;
     }
-    requireThat(Object.keys(state.orders).length < 5000, 'journal_full');
+    tidy(state, now);
+    const all = Object.values(state.orders);
+    requireThat(all.length < fullJournal, 'journal_full');
+    requireThat(all.filter((x) => x.created > now - dayTime / 24).length < perHour, 'too_many_requests');
     const o = {
         ...args,
         id: randomUUID(),

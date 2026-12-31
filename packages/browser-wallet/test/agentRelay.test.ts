@@ -94,6 +94,16 @@ class FakeSocket {
     }
 }
 
+/** Chrome returns the keys of stored objects sorted, whatever order they were written in. */
+const sorted = (value: unknown): unknown =>
+    value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+              Object.entries(value)
+                  .sort(([a], [b]) => (a < b ? -1 : 1))
+                  .map(([k, v]) => [k, sorted(v)])
+          )
+        : value;
+
 describe('an agent through a relay', () => {
     const { chrome } = mocked(global);
     let store: Record<string, unknown>;
@@ -154,6 +164,16 @@ describe('an agent through a relay', () => {
         await ask({ action: 'connect', expires: await configure() });
     }
 
+    /** The old worker is gone and does not connect again. */
+    async function restart() {
+        const { agentWalletRelayV1: remote } = store;
+        delete store.agentWalletRelayV1;
+        relay.sockets[relay.sockets.length - 1].close();
+        await tick();
+        store.agentWalletRelayV1 = remote;
+        await start();
+    }
+
     beforeEach(async () => {
         Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
         Object.assign(relay, { host: 'claude.ai', sockets: [], hellos: [], asked: [], knows: true, refuse: '' });
@@ -163,7 +183,8 @@ describe('an agent through a relay', () => {
         badge = '';
         full = false;
         const area = {
-            get: async (name: string) => JSON.parse(JSON.stringify(name in store ? { [name]: store[name] } : {})),
+            get: async (name: string) =>
+                sorted(JSON.parse(JSON.stringify(name in store ? { [name]: store[name] } : {}))),
             set: async (value: Record<string, unknown>) => {
                 if (full) throw new Error('QUOTA_BYTES quota exceeded');
                 store = { ...store, ...JSON.parse(JSON.stringify(value)) };
@@ -191,6 +212,7 @@ describe('an agent through a relay', () => {
         full = false;
         if (store.agentWalletRelayV1) await revoke();
         await ask({ action: 'cancel' });
+        relay.sockets.forEach((s) => s.close());
         await tick();
         mocked(global).chrome = chrome;
     });
@@ -303,7 +325,46 @@ describe('an agent through a relay', () => {
             await relay.call('cancel_proposal', { id: result.id });
         }
         expect(await buy('more')).toMatchObject({ error: 'too_many_requests' });
+        // A relay that makes Chrome restart the worker does not start a new hour.
+        await restart();
+        expect(await buy('more')).toMatchObject({ error: 'too_many_requests' });
         expect((await relay.call('get_budget')).result).toBeDefined();
+        // Unpaid requests are forgotten in time, so the journal never fills up.
+        const journal = store.agentWalletRelayJournalV1 as { orders: Record<string, Message> };
+        const [old] = Object.values(journal.orders);
+        for (let i = 0; i < 4990; i += 1)
+            journal.orders[`old${i}`] = { ...old, id: `old${i}`, order: `old${i}`, created: Date.now() - 2 * day };
+        Object.values(journal.orders).forEach((o) => Object.assign(o, { created: o.created - day / 12 }));
+        journal.orders.old7.fee = '1';
+        journal.orders.old7.status = 'failed';
+        await restart();
+        expect((await buy('more')).result.status).toBe('pending');
+        const left = Object.keys((store.agentWalletRelayJournalV1 as { orders: Message }).orders);
+        expect(left).toHaveLength(32);
+        expect(left).toContain('old7');
+    });
+
+    test('a payment of the last day stays visible behind many later requests', async () => {
+        await connected();
+        const { result } = await buy('paid');
+        await owner('claim', { id: result.id, epoch, fee: '1000000' });
+        await owner('signed', { epoch, id: result.id, hash: 'ef'.repeat(32), expiry: Date.now() + 60000 });
+        await relay.call('payment_status', { id: result.id });
+        const journal = store.agentWalletRelayJournalV1 as { orders: Record<string, Message> };
+        for (let i = 0; i < 100; i += 1)
+            journal.orders[`n${i}`] = {
+                ...journal.orders[result.id],
+                id: `n${i}`,
+                order: `n${i}`,
+                status: 'cancelled',
+                created: Date.now() - i - 1,
+            };
+        journal.orders[result.id].created -= day / 2;
+        await restart();
+        const list = await orders();
+        expect(list).toHaveLength(33);
+        expect(list[32]).toMatchObject({ id: result.id, status: 'finalized' });
+        expect(list.slice(0, 32).map((o) => o.id)).toEqual(Array.from({ length: 32 }, (_, i) => `n${i}`));
     });
 
     test('limits and history survive a restart of Chrome, and the wallet connects again', async () => {
@@ -312,13 +373,7 @@ describe('an agent through a relay', () => {
         const [order] = await orders();
         await owner('claim', { id: order.id, epoch, fee: '1000000' });
         await owner('signed', { epoch, id: order.id, hash: 'ef'.repeat(32), expiry: Date.now() + 60000 });
-        // The old worker is gone and does not connect again.
-        const { agentWalletRelayV1: remote } = store;
-        delete store.agentWalletRelayV1;
-        relay.sockets[0].close();
-        await tick();
-        store.agentWalletRelayV1 = remote;
-        await start();
+        await restart();
         expect(relay.hellos).toHaveLength(2);
         expect(relay.hellos[1]).toMatchObject({ known: true, key: relay.hellos[0].key });
         expect((await ask({ action: 'status' })).connected).toEqual({

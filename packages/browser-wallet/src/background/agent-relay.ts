@@ -22,7 +22,6 @@ const REPLY_TIMEOUT = 15000;
 const SETTLE_TIMEOUT = 8000;
 const LONGEST_WAIT = 60000;
 const MAX_MESSAGE = 16384;
-const HOUR = 3600000;
 const REQUESTS_PER_HOUR = 30;
 const agentOps = ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal'];
 
@@ -49,6 +48,7 @@ async function openEngine() {
     let unsaved: Journal | undefined;
     const { dispatch } = service({
         client: 'relay',
+        perHour: REQUESTS_PER_HOUR,
         load: () => state,
         save: (next: Journal) => {
             unsaved = next;
@@ -112,16 +112,10 @@ const within = (task: Promise<unknown>, time: number) =>
         }),
     ]);
 
-let recent: number[] = [];
 async function fromAgent(op: unknown, args: unknown) {
     if (typeof op !== 'string' || !agentOps.includes(op)) throw new Error('unknown_method');
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('invalid_input');
     const input = args as Record<string, unknown>;
-    if (op === 'propose_payment') {
-        recent = recent.filter((time) => time > Date.now() - HOUR);
-        if (recent.length >= REQUESTS_PER_HOUR) throw new Error('too_many_requests');
-        recent.push(Date.now());
-    }
     if (op === 'payment_status')
         await within(
             reconcile(input.id).catch(() => undefined),
@@ -272,6 +266,9 @@ async function resume() {
             (ended) => lost(remote.secret, ended)
         );
         wait = 1000;
+        // The owner may have moved the end date while the relay was away.
+        const { grant } = await callCompanion('status', {}, direct);
+        if (grant) await mine.link.request('renew', { expires: grant.rules.expires });
     } catch {
         // `lost` tries again.
     }

@@ -75,16 +75,17 @@ const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.
 const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${o.asset}`;
 const DAY = 86400000;
 /** An agent or a relay can ask twice for the same purchase under another order ID. Only the owner can tell. */
-const paidBefore = (order: LiveOrder, orders: LiveOrder[] = []) =>
-    orders.find(
+const paidBefore = (order: LiveOrder, orders: LiveOrder[] = []) => {
+    const paid = orders.filter(
         (o) =>
             o.id !== order.id &&
             ['submitted', 'finalized'].includes(o.status) &&
-            o.payTo === order.payTo &&
-            o.asset === order.asset &&
-            o.amount === order.amount &&
+            // Each account has many addresses.
+            AccountAddress.isAlias(AccountAddress.fromBase58(o.payTo), AccountAddress.fromBase58(order.payTo)) &&
             o.created > Date.now() - DAY
     );
+    return paid.find((o) => o.asset === order.asset && o.amount === order.amount) ?? paid[0];
+};
 async function automatic(request: AutomaticRequest): Promise<AutomaticState> {
     const reply: AutomaticState | undefined = await popupMessageHandler.sendInternalMessage(
         InternalMessageType.AgentWallet,

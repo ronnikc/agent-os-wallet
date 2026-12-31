@@ -28,7 +28,7 @@ const forAgent = (o) => ({
     ...(o.block ? { block: o.block } : {}),
     ...(o.reason ? { reason: o.reason } : {}),
 });
-function service({ load, save, client, now = Date.now }) {
+function service({ load, save, client, now = Date.now, perHour }) {
     const state = load() || policy.empty();
     let locked = false;
     let watched = 0;
@@ -44,8 +44,14 @@ function service({ load, save, client, now = Date.now }) {
     }
     commit();
     function snapshot() {
-        const mine = own().reverse();
+        // The storage may return the orders in any order.
+        const mine = own()
+            .reverse()
+            .sort((a, b) => b.created - a.created);
         const open = mine.filter((o) => unresolved.includes(o.status));
+        const finished = mine.filter((o) => !unresolved.includes(o.status));
+        // The wallet warns about a second payment for the same purchase, so it needs every payment of the last day.
+        const recent = (o) => o.status === 'finalized' && o.created > now() - 86400000;
         return {
             client,
             epoch: state.epoch,
@@ -55,7 +61,7 @@ function service({ load, save, client, now = Date.now }) {
                       Object.keys(state.grant.rules.assets).map((a) => [a, policy.book(state, a, now())])
                   )
                 : {},
-            orders: [...open, ...mine.filter((o) => !unresolved.includes(o.status)).slice(0, 32)],
+            orders: [...open, ...finished.filter((o, i) => i < 32 || recent(o))],
         };
     }
     const own = () => Object.values(state.orders).filter((o) => policy.isOwn(state, o));
@@ -117,7 +123,7 @@ function service({ load, save, client, now = Date.now }) {
             return budget();
         }
         if (op === 'propose_payment') {
-            const o = policy.propose(state, args, time);
+            const o = policy.propose(state, args, time, perHour);
             commit();
             return forAgent(o);
         }
