@@ -26,9 +26,20 @@ On Mainnet the sponsor service of Concordium pays for both transactions. On Test
 2. Paste them into the AI agent on this computer. It does the rest. It may ask before it runs a command.
 3. Open the wallet again and select **Approve connection**.
 
-The agent must be able to run commands on your computer. In Claude Desktop use the Code tab. Chats that run only in a browser cannot do it.
+The agent must be able to run commands on your computer. In Claude Desktop use the Code tab. For a chat in a browser tab or on a phone, use the next section.
 
 Ask the agent for a payment, for example "Pay 1 CCD to MY_OTHER_ADDRESS". The request appears in the wallet and you select **Pay** or **Decline**.
+
+## Connect an agent on the web or a phone
+
+Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay passes their requests on to the wallet. Use it on Testnet for now.
+
+1. In the settings of your agent app, add a custom connector with the address `https://relay.agent-os-protocol.com/mcp`.
+2. Connect it. A page opens and shows a code.
+3. In the wallet, select the robot icon and **My agent is in a browser tab or on a phone**. Type the code within five minutes. Never type a code that someone sent you.
+4. Set the limits, enter the accounts the agent may pay and select **Approve connection**.
+
+You approve every payment of this agent in the wallet. Automatic payments are only for agents on this computer. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot pay or change a limit. Agent OS Protocol runs it.
 
 ## Let it pay by itself
 
@@ -38,7 +49,7 @@ The wallet then pays every request that fits, also when its window is closed. Th
 
 ## Update
 
-Chrome does not update an unpacked extension. Replace the contents of the same folder and select the reload arrow on the extension card. A restart of Chrome is not enough. Then copy and paste the instructions again. Your accounts stay.
+Chrome does not update an unpacked extension. Replace the contents of the same folder and select the reload arrow on the extension card. A restart of Chrome is not enough. If your agent runs on this computer, copy and paste the instructions again. Your accounts stay.
 
 ## Stop and remove
 
@@ -48,4 +59,6 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 On 31 December 2026 builds of this version made 24 real transactions on the public Concordium Testnet, in Chromium on Linux with Claude Code as the agent. They minted Agent ID 2399, linked it to a separate paying account and made 22 CCD payments, 12 of them automatic. The test computer could not open the port of the Testnet node, so the wallet reached the chain through a local adapter to Concordium's public services. The adapter could not do the trial run of a registry transaction and answered yes.
 
-Not tested yet: minting an Agent ID or a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, and other agents.
+Three more Testnet payments went through a relay, two of them through `relay.agent-os-protocol.com`. Claude Code asked for the last one.
+
+Not tested yet: minting an Agent ID or a payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, Claude or ChatGPT in a browser tab, and other agents.
