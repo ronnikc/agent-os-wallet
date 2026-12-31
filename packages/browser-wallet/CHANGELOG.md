@@ -79,6 +79,10 @@
 
 -   Show outgoing pending CCD transfers as debits and allow retrying failed transaction details.
 
+### Fixed
+
+-   Keep token search results, pagination and selections scoped to the current search.
+
 ## 2.12.2
 
 ### Updated
