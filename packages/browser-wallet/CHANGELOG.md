@@ -9,6 +9,10 @@
 -   Show consent messages in V1 proof requests, and reject invalid V1 requests back to the dApp
 -   Add sender checks for internal wallet messages and recheck site permission before completing Web3 ID credential requests.
 
+### Fixed
+
+-   `sendSponsoredTransaction` no longer fails with "Site is not whitelisted" when given an `AccountAddress` object.
+
 ## 2.12.2
 
 ### Updated
