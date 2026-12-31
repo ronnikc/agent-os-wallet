@@ -41,6 +41,10 @@
 
 -   Start Send with an empty amount and reject invalid grouping or excess precision before formatting or creating a transfer.
 
+### Fixed
+
+-   Keep the sender, confirmation label and protocol-level token state tied to the account that opened Send.
+
 ## 2.12.2
 
 ### Updated
