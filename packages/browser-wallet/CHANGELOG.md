@@ -59,6 +59,10 @@
 
 -   Retry interrupted transaction checks on the original network. Show an unknown status on timeout and allow a status check without submitting again.
 
+### Fixed
+
+-   Keep the selected token ID when opening details, raw metadata, Send or Hide for a multi-token CIS-2 contract.
+
 ## 2.12.2
 
 ### Updated
