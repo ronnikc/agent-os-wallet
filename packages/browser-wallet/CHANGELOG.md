@@ -21,6 +21,10 @@
 
 -   Continue wallet recovery when an identity provider cannot be reached. Report incomplete checks and offer a retry.
 
+### Fixed
+
+-   Show a clipboard error if copying fails and confirm only successful writes.
+
 ## 2.12.2
 
 ### Updated
