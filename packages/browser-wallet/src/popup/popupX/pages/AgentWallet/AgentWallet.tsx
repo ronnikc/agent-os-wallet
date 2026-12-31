@@ -19,26 +19,9 @@ import {
 } from './model';
 import { publicCard } from './registry';
 import { reviewMint, reviewBinding } from './review';
+import { Amount, Copy, Robot, Row } from './parts';
+import { allowHost, hostReady } from './host';
 
-export function Robot() {
-    return (
-        <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            aria-hidden="true"
-        >
-            <path d="M12 3v4M2 12v4m20-4v4M8 18h8" />
-            <circle cx="12" cy="3" r="1.4" />
-            <rect x="4" y="7" width="16" height="14" rx="4" />
-            <path d="M9 12v2m6-2v2" />
-        </svg>
-    );
-}
 const views = {
     start: 'Agent wallets',
     identity: 'Register an agent',
@@ -73,60 +56,6 @@ const timeOptions = [
 const dateText = (ms: number) => (ms ? new Date(ms).toLocaleString() : 'Until revoked');
 const expiry = (hours: string) => (Number(hours) ? Date.now() + Number(hours) * 3600000 : 0);
 const link = 'https://agent-registry.concordium.com/dashboard';
-function Row({ title, children }: { title: string; children: React.ReactNode }) {
-    return (
-        <div className="aw-row">
-            <span>{title}</span>
-            <strong>{children}</strong>
-        </div>
-    );
-}
-function Copy({ value }: { value: string }) {
-    const [status, setStatus] = useState('Copy instructions');
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(value);
-            setStatus('Copied');
-        } catch {
-            setStatus('Select and copy manually');
-        }
-    }
-    return (
-        <button type="button" className="aw-copy" onClick={copy}>
-            <svg
-                width="15"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                aria-hidden="true"
-            >
-                <rect x="5" y="5" width="9" height="10" rx="2" />
-                <path d="M3 11H2V2h9v1" />
-            </svg>
-            <span aria-live="polite">{status}</span>
-        </button>
-    );
-}
-function Amount({ label, value, change }: { label: string; value: string; change: (text: string) => void }) {
-    return (
-        <label>
-            {label}
-            <input
-                type="text"
-                inputMode="decimal"
-                value={value}
-                maxLength={40}
-                placeholder="0.00"
-                onFocus={(e) => {
-                    if (/^0(\.0+)?$/.test(e.currentTarget.value)) change('');
-                }}
-                onChange={(e) => change(e.currentTarget.value)}
-            />
-        </label>
-    );
-}
 function Deadline({ change, value }: { value: string; change: (v: string) => void }) {
     return (
         <label>
@@ -196,10 +125,17 @@ function Caps({ currency, cap, save }: { currency: Asset; cap: Cap; save: (value
     );
 }
 
-type Props = { owner: string; payers: string[]; call: Call; close: () => void; create: () => void };
+type Props = {
+    owner: string;
+    payers: string[];
+    call: Call;
+    close: () => void;
+    create: () => void;
+    resume?: boolean;
+};
 type Setup = { hash?: string; token: string; url: string; payer: string; fresh: boolean; name: string };
 const start: Setup = { token: '', url: '', payer: '', fresh: false, name: 'Atlas Research' };
-export default function AgentWallet({ owner, payers, call, close, create }: Props) {
+export default function AgentWallet({ owner, payers, call, close, create, resume }: Props) {
     const [view, setView] = useState<View>('start');
     const [setup, setSetup] = useState<Setup>(start);
     const [connected, setConnected] = useState<State>();
@@ -268,6 +204,7 @@ export default function AgentWallet({ owner, payers, call, close, create }: Prop
                 setSetup(draft);
                 setVisible(Boolean(draft.url));
             }
+            if (resume) go('pair');
             try {
                 const state = await call('status');
                 if (cancelled || (state.grant && state.grant.owner !== owner)) return;
@@ -293,7 +230,7 @@ export default function AgentWallet({ owner, payers, call, close, create }: Prop
             cancelled = true;
             node?.close();
         };
-    }, [owner, key, call]);
+    }, [owner, key, call, resume]);
     function button(text: string, fn: () => void | Promise<void>, primary = false, disabled = false) {
         return (
             <button
@@ -570,6 +507,16 @@ export default function AgentWallet({ owner, payers, call, close, create }: Prop
                     </>
                 );
             case 'pair':
+                if (!hostReady())
+                    return (
+                        <>
+                            <p>
+                                Chrome asks once for permission to talk to programs on this computer. The wallet reloads
+                                and returns to this step.
+                            </p>
+                            {button('Allow local connection', () => allowHost('review'), true)}
+                        </>
+                    );
                 return (
                     <>
                         <p>

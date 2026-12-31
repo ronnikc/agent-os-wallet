@@ -1,10 +1,72 @@
-# Local Agent Wallet review
+# Agent Wallet companion
 
-Use a clean Chrome profile and a development build of the browser wallet on **Testnet**. Open a confirmed owner account on Home and select the robot next to the globe. Use only disposable accounts and synthetic data. This is a protocol and UX review for maintainers. The feature has no production entry point.
+The companion connects an AI agent on your computer to the Concordium Browser Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, and the wallet signs it. There are two separate programs:
+
+-   `live.cjs` makes **real payments** in CCD and protocol-level tokens on Mainnet or Testnet. It is available in every build.
+-   `local.cjs` is an offline simulation for reviewers, in development builds on Testnet only. See [Local Agent Wallet review](#local-agent-wallet-review).
+
+They use different directories, native hosts and journals. Simulated and real spending never mix.
+
+## Live payments
+
+You need Node 22.16 or newer. There is nothing else to install.
+
+1.  Load the wallet in Chrome from `chrome://extensions` with Developer mode and **Load unpacked**. Restore or create your wallet.
+2.  Create a second account for the agent and fund it with only what it may spend, plus CCD for network fees.
+3.  Copy the extension ID, then run this in the `agent-companion` folder. Add `chromium`, `brave` or `edge` after the ID for another browser.
+
+    ```sh
+    node live.cjs install YOUR_EXTENSION_ID
+    node live.cjs start
+    ```
+
+4.  In the wallet, select the robot icon, name the agent, choose the paying account and pair with the code from the terminal. Chrome asks once for permission to talk to local programs.
+5.  Set limits per payment, per day and in total. Choose which accounts may be paid. Zero blocks spending.
+6.  Connect the agent. For Claude Code:
+
+    ```sh
+    claude mcp add concordium-agent-wallet -- node "/absolute/path/to/agent-companion/live.cjs" mcp
+    ```
+
+    The installer prints this command and a JSON configuration for other clients with your paths filled in.
+
+Start on Testnet. On Mainnet, make the first payment a small one to an account you control.
+
+### Tools
+
+| Tool              | Purpose                                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `get_budget`      | Network, assets, decimals and remaining limits                                                                            |
+| `propose_payment` | Ask for a payment: `order`, `origin`, `payTo`, `asset` and `amount` in atomic units. 1 CCD is `"1000000"`                 |
+| `payment_status`  | `pending`, `approved`, `submitted`, `finalized`, `failed`, `declined`, `cancelled` or `expired`. Only `finalized` is paid |
+| `cancel_proposal` | Withdraw a proposal that was not approved yet                                                                             |
+
+### How it protects funds
+
+-   Keys never leave the wallet. The companion has no key, no signing code and no network access.
+-   Every live payment needs a click in the wallet. There is no unattended mode for real funds.
+-   The wallet builds the transaction from the order on screen. The agent cannot supply a payload, a memo or a contract call.
+-   The amount is reserved before signing and the transaction hash is stored before it is broadcast. After a lost connection the wallet reads the result from the chain and never sends again.
+-   Only finalized chain data marks a payment as paid. A reservation is returned only when the chain rejected the transaction, or when finalized time is past its expiry and it is absent.
+-   A restart pauses the agent, cancels open proposals and requires a new pairing code.
+
+### Limits of this version
+
+-   The wallet must be open to approve. A proposal expires after ten minutes.
+-   The merchant origin is a claim made by the agent. The wallet shows it but cannot verify it. Check the recipient address.
+-   Payments are plain transfers. This version does not settle x402 invoices with a merchant.
+-   It does not register an agent in the CIS-8004 registry or bind a payer to it.
+-   Limits are enforced by the companion for your operating system user. They do not protect against malware running as that user. Your approval in the wallet does.
+
+Run `node live-verify.cjs` to check the companion.
+
+## Local Agent Wallet review
+
+Use a clean Chrome profile and a development build of the browser wallet on **Testnet**. Open a confirmed owner account on Home, select the robot next to the globe and then **Open offline review**. Use only disposable accounts and synthetic data. This is a protocol and UX review for maintainers. The simulation has no production entry point.
 
 The registry and payment flows exercise SDK transactions offline. The companion does not accept a wallet key or a seed. The review generates throwaway credentials and expired transactions. It cannot mint a real ID, broadcast a payment, pay a real merchant or keep a real account unlocked. The separate **Create a real Testnet account** link navigates to the existing wallet flow, which has its own confirmation. The registry link opens Concordium's dashboard. A simulated token has no public record.
 
-## Try it locally
+### Try it locally
 
 Install the repository dependencies as described in the root README. Use Node 22.16 or newer with SQLite support for the companion. From the browser-wallet package run `yarn build:dev`, load the unpacked development build in Chrome and copy its extension ID from `chrome://extensions`. Run the following commands inside `packages/browser-wallet/agent-companion`.
 
@@ -58,7 +120,7 @@ Example client configuration, with absolute paths adjusted for the installation
 
 The client can call `propose_payment` with `{"order":"demo-1","origin":"https://shop.example","asset":"CCD","amount":"1250000"}`. Use atomic decimal strings. CCD has six decimals and the DEMO PLT has two. Reuse the same order ID on retry. Use the returned ID for `payment_status` and `cancel_proposal`. No generic sign, transfer, URL fetch, policy change or approval tool is exposed. Hosted chats cannot reach local stdio directly. No public server, tunnel, Agent OS service or account is required.
 
-## What to review
+### What to review
 
 -   The development dialog builds a sponsor-first registration envelope, validates the sponsor signature and transaction intent, signs with an ephemeral fixture owner and decodes synthetic registration events. Binding verifies a separate payer signature and builds the owner's update. The local client DID identifies the MCP client. It does not prove ownership of a live CIS-8004 token.
 -   The separate registry preflight functions are for integration tests and maintainer review. They require trusted network, module and sponsor pins. The dialog never invokes the network path. Registration must always be sponsored. For binding prefer sponsorship, then separately show the owner the exact update and estimated fee for explicit approval before any paid submission.
@@ -66,7 +128,7 @@ The client can call `propose_payment` with `{"order":"demo-1","origin":"https://
 -   SQLite under `~/.concordium-agent-review` stores simulated orders, account references, policies and counters. The local client credential is stored there separately. This is sensitive test data. A debit is reserved before an isolated child builds the simulated transfer. A lost result leaves a hold, and closing that hold retains the debit. Policy edits, restarts and reconnects preserve lifetime consumption. The journal fails closed at 5,000 orders. Stop the service and remove the native host registration and private test directory when decommissioning a disposable test profile.
 -   Run `node verify.cjs` and `node transport.cjs`. The latter launches subprocesses for the two protocols, exercises both transfer builders and checks restart behavior. Repository CI on Node 18 uses an in-memory journal for the transport test only. Run with Node 22.16+ for SQLite. The wallet Jest suite also checks the registry, address and decimal vectors.
 
-## Before live use
+### Before live use
 
 Maintainers should verify the pinned deployment, nonce encoding and sponsor policy on the intended network. Require a fresh finalized receipt, exact owner, token, initial payer, binding nonce and final payer readback before authorizing spending. Confirm the owner-paid binding fallback independently. Validate the hosted card hash against the raw response before anchoring it. The [Concordium Agent Card guide](https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/agent-card.html) describes hosting and verification.
 

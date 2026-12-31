@@ -55,9 +55,15 @@ export function buildSimpleTransferPayload(recipient: string, amount: bigint): S
 export async function sendTransaction(
     client: ConcordiumGRPCClient,
     transaction: AccountTransaction,
-    signingKey: string
+    signingKey: string,
+    beforeSend?: (hash: string, expiry: Date) => Promise<void>
 ): Promise<string> {
     const signature = await signTransaction(transaction, buildBasicAccountSigner(signingKey));
+    // A caller that must reconcile a lost response needs the hash before the node can see the transaction.
+    await beforeSend?.(
+        getAccountTransactionHash(transaction, signature),
+        TransactionExpiry.toDate(transaction.header.expiry)
+    );
     const result = await client.sendAccountTransaction(transaction, signature);
 
     if (!result) {
@@ -345,7 +351,11 @@ export function useTransactionSubmit(sender: AccountAddress.Type, type: AccountT
     const addPendingTransaction = useUpdateAtom(addPendingTransactionAtom);
 
     return useCallback(
-        async (payload: AccountTransactionInput, cost: CcdAmount.Type) => {
+        async (
+            payload: AccountTransactionInput,
+            cost: CcdAmount.Type,
+            beforeSend?: (hash: string, expiry: Date) => Promise<void>
+        ) => {
             const { accountAmount, accountAvailableBalance } = await grpc.getAccountInfo(sender);
 
             if (accountAvailableBalance.microCcdAmount < cost.microCcdAmount) {
@@ -371,7 +381,7 @@ export function useTransactionSubmit(sender: AccountAddress.Type, type: AccountT
             };
             const transaction = { payload, header, type };
 
-            const hash = await sendTransaction(grpc, transaction, key!);
+            const hash = await sendTransaction(grpc, transaction, key!, beforeSend);
             const pending = createPendingTransactionFromAccountTransaction(transaction, hash, cost.microCcdAmount);
             // The node has already accepted the transaction. Preserve its hash even if local tracking fails.
             try {

@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { credentialsAtom, selectedCredentialAtom } from '@popup/store/account';
 import { networkConfigurationAtom } from '@popup/store/settings';
-import { testnet } from '@shared/constants/networkConfiguration';
+import { mainnet, testnet } from '@shared/constants/networkConfiguration';
 import { CreationStatus } from '@shared/storage/types';
 import { absoluteRoutes } from '@popup/popupX/constants/routes';
 import { AccountAddress } from '@concordium/web-sdk';
-import AgentWallet, { Robot } from './AgentWallet';
+import AgentWallet from './AgentWallet';
+import LiveAgent from './LiveAgent';
+import { AgentMode, takeResume } from './host';
 import { send } from './model';
+import { Robot } from './parts';
 
 export default function AgentEntry() {
     const current = useAtomValue(selectedCredentialAtom);
@@ -16,37 +19,62 @@ export default function AgentEntry() {
     const network = useAtomValue(networkConfigurationAtom);
     const { pathname } = useLocation();
     const navigate = useNavigate();
-    const [open, setOpen] = useState(false);
-    if (
-        pathname !== absoluteRoutes.home.path ||
-        current?.status !== CreationStatus.Confirmed ||
-        network.genesisHash !== testnet.genesisHash
-    )
-        return null;
+    const [open, setOpen] = useState<AgentMode>();
+    const [resume, setResume] = useState(false);
+    const available =
+        pathname === absoluteRoutes.home.path &&
+        current?.status === CreationStatus.Confirmed &&
+        [mainnet.genesisHash, testnet.genesisHash].includes(network.genesisHash);
+    // The offline review stays a development tool for Testnet.
+    const canReview = process.env.NODE_ENV === 'development' && network.genesisHash === testnet.genesisHash;
+    useEffect(() => {
+        if (!available) return;
+        takeResume()
+            .then((mode) => {
+                if (!mode) return;
+                setResume(true);
+                setOpen(mode);
+            })
+            .catch(() => undefined);
+    }, [available]);
+    if (!available) return null;
+    const confirmed = credentials.filter((c) => c.status === CreationStatus.Confirmed);
     const owner = AccountAddress.fromBase58(current.address);
-    const payers = credentials.filter(
-        (c) =>
-            c.status === CreationStatus.Confirmed &&
-            !AccountAddress.isAlias(owner, AccountAddress.fromBase58(c.address))
-    );
+    const close = () => {
+        setOpen(undefined);
+        setResume(false);
+    };
     return (
         <>
             <button
                 type="button"
                 className="agent-launch"
-                title="Agent wallets"
-                aria-label="Agent wallets"
-                onClick={() => setOpen(true)}
+                title="Agent wallet"
+                aria-label="Agent wallet"
+                onClick={() => setOpen('live')}
             >
                 <Robot />
             </button>
-            {open && (
+            {open === 'live' && (
+                <LiveAgent
+                    key={network.genesisHash + current.address}
+                    current={current.address}
+                    accounts={confirmed.map((c) => ({ address: c.address, name: c.credName }))}
+                    close={close}
+                    resume={resume}
+                    review={canReview ? () => setOpen('review') : undefined}
+                />
+            )}
+            {process.env.NODE_ENV === 'development' && canReview && open === 'review' && (
                 <AgentWallet
                     key={current.address}
                     owner={current.address}
-                    payers={payers.map((c) => c.address)}
+                    payers={confirmed
+                        .filter((c) => !AccountAddress.isAlias(owner, AccountAddress.fromBase58(c.address)))
+                        .map((c) => c.address)}
                     call={send}
-                    close={() => setOpen(false)}
+                    close={close}
+                    resume={resume}
                     create={() => navigate(absoluteRoutes.settings.createAccount.path)}
                 />
             )}

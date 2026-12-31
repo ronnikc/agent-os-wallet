@@ -197,6 +197,7 @@ module.exports = {
     configure,
     stop,
     policy,
+    merchantOrigin,
     units,
     ledger,
     propose,

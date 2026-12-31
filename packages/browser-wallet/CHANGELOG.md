@@ -8,6 +8,7 @@
 -   Remember the most recently used approved account separately for each site and network.
 -   Let a site offer complete ID or Web3 ID proof alternatives in one wallet prompt. Reject cancels the whole request.
 -   Allow sites to restrict presentation alternatives to one connected account.
+-   Add an Agent Wallet for real CCD and protocol-level token payments on Mainnet and Testnet. A local MCP agent proposes, and the owner approves each payment in the wallet.
 -   Add a development-only Agent Wallet review flow with local MCP, sponsored registry encoding and simulated CCD and PLT purchases.
 -   Show consent messages in V1 proof requests, and reject invalid V1 requests back to the dApp
 -   Add sender checks for internal wallet messages and recheck site permission before completing Web3 ID credential requests.

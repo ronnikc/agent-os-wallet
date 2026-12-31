@@ -38,8 +38,7 @@ export const defaults: Policy = {
     expires: 0,
 };
 export const assets: Asset[] = ['CCD', 'DEMO'];
-export function quantity(text: string, asset: Asset) {
-    const digits = scale[asset];
+export function toUnits(text: string, digits: number) {
     if (!/^(0|[1-9][0-9]{0,19})(\.[0-9]+)?$/.test(text)) throw new Error('Enter a non-negative decimal amount.');
     const [whole, fraction = ''] = text.split('.');
     if (fraction.length > digits) throw new Error('Too many decimal places for this asset.');
@@ -47,11 +46,13 @@ export function quantity(text: string, asset: Asset) {
     if (value > BigInt('18446744073709551615')) throw new Error('Amount out of range.');
     return String(value);
 }
-export function decimal(amount: string, asset: Asset) {
-    const digits = scale[asset];
+export function fromUnits(amount: string, digits: number) {
+    if (digits === 0) return amount;
     const value = amount.padStart(digits + 1, '0');
-    return `${value.slice(0, -digits)}.${value.slice(-digits).replace(/0+$/, '').padEnd(2, '0')}`;
+    return `${value.slice(0, -digits)}.${value.slice(-digits).replace(/0+$/, '').padEnd(Math.min(2, digits), '0')}`;
 }
+export const quantity = (text: string, asset: Asset) => toUnits(text, scale[asset]);
+export const decimal = (amount: string, asset: Asset) => fromUnits(amount, scale[asset]);
 export function show(amount: string, asset: Asset) {
     return `${decimal(amount, asset)} ${asset}`;
 }

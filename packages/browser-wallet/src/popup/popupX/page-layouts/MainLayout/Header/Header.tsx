@@ -42,9 +42,7 @@ export default function Header({
         <div className={clsx('main-header', isScrolling && 'scroll-border')}>
             <div className="main-header__top">
                 <Fullscreen />
-                {process.env.NODE_ENV === 'development' && !hideConnection && !menuOpen && !accountOpen && (
-                    <AgentEntry />
-                )}
+                {!hideConnection && !menuOpen && !accountOpen && <AgentEntry />}
                 <Connection
                     hideConnection={hideConnection}
                     onOpen={canSelectAccount && !menuOpen ? () => setAccountOpen(!accountOpen) : undefined}
