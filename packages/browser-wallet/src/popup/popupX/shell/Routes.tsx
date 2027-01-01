@@ -1,9 +1,10 @@
 import React from 'react';
-import { Route, Routes as ReactRoutes } from 'react-router-dom';
-import { relativeRoutes, routePrefix } from '@popup/popupX/constants/routes';
+import { Navigate, Route, Routes as ReactRoutes } from 'react-router-dom';
+import { absoluteRoutes, relativeRoutes, routePrefix } from '@popup/popupX/constants/routes';
 import MainLayout, { OnboardingLayout } from '@popup/popupX/page-layouts/MainLayout';
 import MainPage from '@popup/popupX/pages/MainPage';
 import { SendFunds } from '@popup/popupX/pages/SendFunds';
+import Base from '@popup/popupX/pages/Base';
 import ReceiveFunds from '@popup/popupX/pages/ReceiveFunds';
 import Onramp from '@popup/popupX/pages/Onramp';
 import TransactionLog from '@popup/popupX/pages/TransactionLog';
@@ -78,6 +79,9 @@ import AddWeb3IdCredential from '../pages/prompts/AddWeb3IdCredential';
 import VerifiablePresentationRequest from '../pages/prompts/VerifiablePresentationRequest/VerifiablePresentationRequest';
 import IdProofRequest from '../pages/prompts/IdProofRequest';
 
+/** A path without a page would leave the window black. */
+const toHome = <Route path="*" element={<Navigate to={absoluteRoutes.home.path} replace />} />;
+
 export default function Routes({ messagePromptHandlers }: { messagePromptHandlers: MessagePromptHandlersType }) {
     const {
         handleConnectionResponse,
@@ -141,6 +145,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                     <Route index element={<MainPage />} />
                     <Route path={relativeRoutes.home.sendFunds.path} element={<SendFunds />} />
                     <Route element={<ReceiveFunds />} path={relativeRoutes.home.receive.path} />
+                    <Route element={<Base />} path={relativeRoutes.home.usdc.path} />
                     <Route element={<Onramp />} path={relativeRoutes.home.onramp.path} />
                     <Route path={relativeRoutes.home.transactionLog.path}>
                         <Route index element={<TransactionLog />} />
@@ -170,6 +175,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                             <Route index element={<AddToken />} />
                         </Route>
                     </Route>
+                    {toHome}
                 </Route>
                 <Route element={<MainLayout />} path={relativeRoutes.settings.path}>
                     <Route path={relativeRoutes.settings.identities.path}>
@@ -287,6 +293,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                             />
                         </Route>
                     </Route>
+                    {toHome}
                 </Route>
                 <Route element={<ExternalRequestLayout />} path={relativeRoutes.prompt.path}>
                     <Route

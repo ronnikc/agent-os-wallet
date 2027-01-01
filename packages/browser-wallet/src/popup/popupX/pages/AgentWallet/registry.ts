@@ -22,6 +22,8 @@ export interface Registry {
     index: bigint;
     subindex: bigint;
     module: string;
+    /** The public registry of keys from other chains (CIS-8), which the Agent Registry reads. */
+    keys: { index: bigint; module: string };
     nonceEncoding: 'tagged' | 'raw';
     /** Concordium pays the network fees of the owner through this account. Without it the owner pays. */
     sponsor?: string;
@@ -31,6 +33,7 @@ export interface Registry {
 // Mainnet and Testnet run the same code since the upgrade of November 2026. Read it from a node (GetInstanceInfo) or from
 // the contract_info tool of the registry. CCDScan keeps showing the module that the contract was created with.
 const registryModule = '0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb';
+const keyModule = '4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9';
 
 // A profile is a build-time choice. Never select a parser based on the size of an untrusted response.
 export const officialRegistry: Registry = {
@@ -39,6 +42,7 @@ export const officialRegistry: Registry = {
     index: BigInt(10082),
     subindex: BigInt(0),
     module: registryModule,
+    keys: { index: BigInt(10081), module: keyModule },
     nonceEncoding: 'tagged',
     sponsor: '3z9dkoTnLi2HEZvjnmKrMec2Gk2NKcEhdi4PugDWzP4GQtZiFa',
     dashboard: 'https://agent-registry.concordium.com/dashboard',
@@ -50,6 +54,7 @@ export const testnetRegistry: Registry = {
     index: BigInt(12802),
     subindex: BigInt(0),
     module: registryModule,
+    keys: { index: BigInt(12801), module: keyModule },
     nonceEncoding: 'tagged',
     dashboard: 'https://testnet-agent-registry.concordium.com/dashboard',
 };
@@ -166,17 +171,30 @@ export async function bindingBytes(binding: Binding, payerInfo: AccountInfo, sig
     ]).toString('hex');
 }
 
+export type Card = { url: string; hash?: string };
+export type Entrypoint =
+    | 'CIS-8004.register'
+    | 'CIS-8004.setAgentWallet'
+    | 'CIS-8004.setExternalReference'
+    | 'CIS-8.registerExternalKey'
+    | 'CIS-8.revoke'
+    | 'CIS-8.ownerOfKey';
+const target = (registry: Registry, name: Entrypoint) =>
+    name.startsWith('CIS-8.')
+        ? { contract: ContractAddress.create(registry.keys.index, registry.subindex), module: registry.keys.module }
+        : { contract: ContractAddress.create(registry.index, registry.subindex), module: registry.module };
+
 const tokenBytes = (token: bigint) => Buffer.concat([Buffer.from([8]), u64(token)]);
 /** The token ID as explorers write it. */
 export const tokenHex = (token: bigint) => u64(token).toString('hex');
 
 /** Check that the selected node serves the pinned contract, and return the block that was checked. */
-async function pinned(client: ConcordiumGRPCClient, registry: Registry) {
+async function pinned(client: ConcordiumGRPCClient, registry: Registry, name: Entrypoint = 'CIS-8004.register') {
     const { genesisBlock, lastFinalizedBlock } = await client.getConsensusStatus();
     ensure(genesisBlock.toString() === registry.genesis);
-    const contract = ContractAddress.create(registry.index, registry.subindex);
+    const { contract, module } = target(registry, name);
     const { sourceModule } = await client.getInstanceInfo(contract, lastFinalizedBlock);
-    if (sourceModule.toString() !== registry.module)
+    if (sourceModule.toString() !== module)
         throw new Error('The Agent Registry was changed. This version of the wallet does not support it yet.');
     return { contract, block: lastFinalizedBlock };
 }
@@ -224,21 +242,21 @@ export async function finalizedBinding(
     };
 }
 
-export function registryUpdate(profile: Registry, name: Entrypoint, message: string, energy: bigint) {
+function contractUpdate(address: ContractAddress.Type, name: Entrypoint, message: string, energy: bigint) {
     ensure(energy > BigInt(0) && energy <= BigInt(100000) && /^(?:[a-f0-9]{2})+$/.test(message));
     return Transaction.updateContract(
         {
-            address: ContractAddress.create(profile.index, profile.subindex),
+            address,
             amount: CcdAmount.fromMicroCcd(BigInt(0)),
-            receiveName: ReceiveName.fromString(`CIS-8004.${name}`),
+            receiveName: ReceiveName.fromString(name),
             message: Parameter.fromHexString(message),
         },
         Energy.create(energy)
     );
 }
+export const registryUpdate = (profile: Registry, name: Entrypoint, message: string, energy: bigint) =>
+    contractUpdate(target(profile, name).contract, name, message, energy);
 
-export type Card = { url: string; hash?: string };
-type Entrypoint = 'register' | 'setAgentWallet';
 export function sponsorRequest(
     registry: Registry,
     name: Entrypoint,
@@ -247,7 +265,8 @@ export function sponsorRequest(
     nonce: number
 ) {
     ensure(Number.isSafeInteger(nonce) && nonce > 0);
-    ensure(Number.isSafeInteger(Number(registry.index)) && Number.isSafeInteger(Number(registry.subindex)));
+    const { index, subindex } = target(registry, name).contract;
+    ensure(Number.isSafeInteger(Number(index)) && Number.isSafeInteger(Number(subindex)));
     return {
         genesisHash: registry.genesis,
         sender: sender.address,
@@ -257,15 +276,15 @@ export function sponsorRequest(
             payload: {
                 type: 'update',
                 amount: 0,
-                address: { index: Number(registry.index), subindex: Number(registry.subindex) },
-                receiveName: `CIS-8004.${name}`,
+                address: { index: Number(index), subindex: Number(subindex) },
+                receiveName: name,
                 message,
             },
         },
     };
 }
 export const mintRequest = (registry: Registry, sender: AccountAddress.Type, nonce: number, card?: Card) =>
-    sponsorRequest(registry, 'register', registrationBytes(card), sender, nonce);
+    sponsorRequest(registry, 'CIS-8004.register', registrationBytes(card), sender, nonce);
 
 export async function checkSponsorship(
     expected: ReturnType<typeof sponsorRequest>,
@@ -283,9 +302,9 @@ export async function checkSponsorship(
     const lifetime = TransactionExpiry.toDate(tx.header.expiry).getTime() - now.getTime();
     ensure(lifetime > 0 && lifetime <= 600000 && tx.header.numSignatures === BigInt(1));
     const { payload } = expected.payload;
-    const original = registryUpdate(
-        { ...officialRegistry, index: BigInt(payload.address.index), subindex: BigInt(payload.address.subindex) },
-        payload.receiveName === 'CIS-8004.register' ? 'register' : 'setAgentWallet',
+    const original = contractUpdate(
+        ContractAddress.create(BigInt(payload.address.index), BigInt(payload.address.subindex)),
+        payload.receiveName,
         payload.message,
         BigInt(expected.payload.header.executionEnergyAmount)
     );
@@ -351,21 +370,21 @@ async function requestSponsorship(expected: ReturnType<typeof sponsorRequest>, s
     return checkSponsorship(expected, JSON.parse(Buffer.concat(chunks).toString('utf8')), sponsor, new Date());
 }
 
-/** The owner pays only where nobody sponsors, and never more than this. A mint or a new payer uses about 2300. */
+/** The owner pays only where nobody sponsors, and never more than this. The largest call uses about 3500. */
 const ownerEnergy = BigInt(6000);
 
 /**
  * Prepare one registry call for the owner to sign. On Mainnet the sponsor signs first, and there is no fallback that
  * the owner pays. Only the wallet calls this, never an MCP tool.
  */
-async function prepareCall(
+export async function prepareCall(
     client: ConcordiumGRPCClient,
     registry: Registry,
     owner: AccountAddress.Type,
     name: Entrypoint,
     message: string
 ): Promise<Transaction.Signable> {
-    const { contract, block } = await pinned(client, registry);
+    const { contract, block } = await pinned(client, registry, name);
     const { nonce, allFinal } = await client.getNextAccountNonce(owner);
     if (!allFinal) throw new Error('Another transaction of the owner account is still open. Try again in a moment.');
     if (registry.sponsor) {
@@ -378,7 +397,7 @@ async function prepareCall(
     const trial = await client.invokeContract({
         invoker: owner,
         contract,
-        method: ReceiveName.fromString(`CIS-8004.${name}`),
+        method: ReceiveName.fromString(name),
         parameter: Parameter.fromHexString(message),
         energy: Energy.create(ownerEnergy),
     });
@@ -392,7 +411,7 @@ export async function ownerFee(client: ConcordiumGRPCClient, registry: Registry)
     if (registry.sponsor) return undefined;
     const call = registryUpdate(
         registry,
-        'register',
+        'CIS-8004.register',
         registrationBytes({ url: `https://a.b/${'x'.repeat(200)}` }),
         ownerEnergy
     );
@@ -404,7 +423,7 @@ export const prepareRegistration = (
     registry: Registry,
     owner: AccountAddress.Type,
     card?: Card
-) => prepareCall(client, registry, owner, 'register', registrationBytes(card));
+) => prepareCall(client, registry, owner, 'CIS-8004.register', registrationBytes(card));
 
 /** Let another account pay for this agent. That account signs its consent and the owner sends the call. */
 export async function prepareBinding(
@@ -422,5 +441,80 @@ export async function prepareBinding(
         await client.getAccountInfo(payer),
         sign
     );
-    return prepareCall(client, registry, owner, 'setAgentWallet', message);
+    return prepareCall(client, registry, owner, 'CIS-8004.setAgentWallet', message);
+}
+
+/** A public key of another chain, as the registry stores it. */
+export type ExternalKey = { namespace: string; type: 'secp256k1-uncompressed' | 'ed25519'; hex: string };
+const isSolanaKey = (namespace: string) => /^solana:[1-9A-HJ-NP-Za-km-z]{32}$/.test(namespace);
+const textBytes = (value: string) => sized(Buffer.from(value, 'utf8'));
+function keyBytes({ namespace, type, hex }: ExternalKey) {
+    ensure(
+        isSolanaKey(namespace)
+            ? type === 'ed25519' && /^[0-9a-f]{64}$/.test(hex)
+            : /^eip155:[1-9]\d{0,15}$/.test(namespace) &&
+                  type === 'secp256k1-uncompressed' &&
+                  /^04[0-9a-f]{128}$/.test(hex)
+    );
+    return Buffer.concat([textBytes(namespace), textBytes(type), sized(Buffer.from(hex, 'hex'))]);
+}
+const keyProof = (namespace: string) =>
+    isSolanaKey(namespace) ? 'solana-ed25519-text' : 'ethereum-personal-sign-text';
+/** What the key of the other chain signs. The text names everything, so the signature is useless anywhere else. */
+export const keyText = (registry: Registry, owner: AccountAddress.Type, namespace: string, address: string) =>
+    [
+        'Allow the Concordium account below to register ownership of the external key identified by:',
+        address,
+        '',
+        `Concordium account: ${owner.address}`,
+        `Concordium network: ccd:${registry.genesis.slice(0, 32)}`,
+        `Registry contract: <${registry.keys.index},${registry.subindex}>`,
+        `Key namespace: ${namespace}`,
+        `Scheme: ${keyProof(namespace)}`,
+    ].join('\n');
+export function keyRegistration(key: ExternalKey, signature: string) {
+    ensure((isSolanaKey(key.namespace) ? /^0x[0-9a-f]{128}$/ : /^0x[0-9a-f]{130}$/).test(signature));
+    // The last four bytes are the number of extra entries. The wallet publishes none.
+    return Buffer.concat([
+        keyBytes(key),
+        textBytes(keyProof(key.namespace)),
+        sized(Buffer.from(signature.slice(2), 'hex')),
+        Buffer.alloc(4),
+    ]).toString('hex');
+}
+export const keyParameter = (key: ExternalKey) => keyBytes(key).toString('hex');
+/** Let an Agent ID refer to a registered key, or to none. An Agent ID holds one reference at most. */
+export const referenceBytes = (registry: Registry, token: bigint, key?: ExternalKey) =>
+    Buffer.concat([
+        tokenBytes(token),
+        key
+            ? Buffer.concat([
+                  Buffer.from([1]),
+                  u64(registry.keys.index),
+                  u64(registry.subindex),
+                  Buffer.from([0]),
+                  keyBytes(key),
+              ])
+            : Buffer.from([0]),
+    ]).toString('hex');
+/** Whether the events of a finalized call show exactly this reference. The event ends with the time. */
+export const hasReference = (events: string[], parameter: string) =>
+    events.length === 1 && events[0].startsWith(`f2${parameter}`) && events[0].length === parameter.length + 18;
+
+/** The Concordium account that a key belongs to, read from a finalized block. */
+export async function ownerOfKey(client: ConcordiumGRPCClient, registry: Registry, key: ExternalKey) {
+    const { contract, block } = await pinned(client, registry, 'CIS-8.ownerOfKey');
+    const result = await client.invokeContract(
+        {
+            contract,
+            method: ReceiveName.fromString('CIS-8.ownerOfKey'),
+            parameter: Parameter.fromHexString(keyParameter(key)),
+        },
+        block
+    );
+    ensure(result.tag === 'success' && result.returnValue);
+    const bytes = Buffer.from(ReturnValue.toBuffer(result.returnValue));
+    if (bytes.length === 1 && bytes[0] === 0) return undefined;
+    ensure(bytes.length > 33 && bytes[0] === 1);
+    return AccountAddress.fromBuffer(Uint8Array.from(bytes.subarray(1, 33)).buffer).address;
 }

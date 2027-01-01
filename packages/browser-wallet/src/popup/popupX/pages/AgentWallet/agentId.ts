@@ -12,17 +12,36 @@ import {
     TransactionHash,
     TransactionStatusEnum,
 } from '@concordium/web-sdk';
+import { signSolanaText, solanaPublicKey } from '@shared/solana/wire';
+import type { Account, UsdcNetwork } from '@shared/usdc';
+import { publicKeyOf, signText } from '@shared/evm/signing';
 import { exclusive, readOutcome } from './live';
 import { addProof, deriveKey, readProof } from './postQuantum';
 import {
     Card,
+    ExternalKey,
     finalizedBinding,
+    hasReference,
+    keyParameter,
+    keyRegistration,
+    keyText,
     ownerFee,
+    ownerOfKey,
     prepareBinding,
+    prepareCall,
     prepareRegistration,
+    referenceBytes,
     Registry,
     registeredToken,
 } from './registry';
+
+/** `key` and `reference` link an account on another network to the Agent ID. `unreference` and `revoke` end that link. */
+type Step = 'mint' | 'link' | 'key' | 'reference' | 'unreference' | 'revoke';
+/**
+ * An account on another network that is linked in public. Every network has its own registration. The Agent ID itself can
+ * refer to one of them.
+ */
+export type KeyLink = { address: string; key: ExternalKey; registered?: boolean; referenced?: boolean };
 
 /** One Agent ID on its way from a draft to a finished ID with a paying account. */
 export type AgentId = {
@@ -37,8 +56,9 @@ export type AgentId = {
     card?: Card;
     token?: string;
     linked?: boolean;
+    links?: KeyLink[];
     /** Recorded before the transaction is sent, so that closing the wallet can never cause a second one. */
-    open?: { step: 'mint' | 'link'; hash: string; expiry: number };
+    open?: { step: Step; hash: string; expiry: number; namespace?: string };
 };
 export const isComplete = (id: AgentId) => Boolean(id.token && id.linked);
 
@@ -56,6 +76,13 @@ export async function saveId(id: AgentId) {
     await store(id.key, id);
     return id;
 }
+/** The first one in the list is the one that a new agent gets. Move the stored entry, because a copy can be outdated. */
+export const prefer = (key: string) =>
+    navigator.locks.request('agentWalletIdentity', async () => {
+        const all: AgentId[] = (await chrome.storage.local.get(storage))[storage] ?? [];
+        const first = all.filter((id) => id.key === key);
+        await chrome.storage.local.set({ [storage]: [...first, ...all.filter((id) => id.key !== key)] });
+    });
 export async function discard(id: AgentId) {
     if (id.token || id.open) throw new Error('This Agent ID is already on the chain.');
     await store(id.key);
@@ -129,19 +156,38 @@ export async function publishCard(id: AgentId, network: Registry['network'], sig
     return saveId({ ...id, unsigned: false, card: { url, hash: await sha256(new TextEncoder().encode(text)) } });
 }
 
+export const linkOn = (id: AgentId, namespace?: string) => id.links?.find((l) => l.key.namespace === namespace);
+const withLink = (id: AgentId, namespace: string, next?: KeyLink): AgentId => {
+    const rest = id.links?.filter((l) => l.key.namespace !== namespace) ?? [];
+    return { ...id, links: next ? [...rest, next] : rest };
+};
+function isDone(id: AgentId, step: Step, namespace?: string) {
+    const on = linkOn(id, namespace);
+    return Boolean(
+        {
+            mint: id.token,
+            link: id.linked,
+            key: on?.registered,
+            reference: id.links?.some((l) => l.referenced),
+            unreference: !on?.referenced,
+            revoke: !on?.registered,
+        }[step]
+    );
+}
 const reloaded = async (id: AgentId) => (await loadIds(id.network)).find((i) => i.key === id.key);
 /** Sign and send one registry call. Only one can be open for an Agent ID, also with two wallet windows. */
 const sendCall = (
     client: ConcordiumGRPCClient,
     registry: Registry,
     id: AgentId,
-    step: 'mint' | 'link',
+    step: Step,
     signingKey: string,
-    prepare: () => Promise<Transaction.Signable>
+    prepare: () => Promise<Transaction.Signable>,
+    namespace?: string
 ) =>
     exclusive(async () => {
         const current = await reloaded(id);
-        if (!current || current.open || (step === 'mint' ? current.token : current.linked)) return current ?? id;
+        if (!current || current.open || isDone(current, step, namespace)) return current ?? id;
         const fee = await ownerFee(client, registry);
         const { accountAvailableBalance } = await client.getAccountInfo(AccountAddress.fromBase58(id.owner));
         if (fee && accountAvailableBalance.microCcdAmount < fee.microCcdAmount)
@@ -151,7 +197,8 @@ const sendCall = (
         // The chain knows a transaction by the hash of the whole block item. Transaction.getAccountTransactionHash
         // leaves out the kind byte in SDK versions before 12.1.1, and that hash never appears on the chain.
         const hash = await sha256(Transaction.serializeBlockItem(signed));
-        const open = { step, hash, expiry: TransactionExpiry.toDate(call.header.expiry).getTime() };
+        const expiry = TransactionExpiry.toDate(call.header.expiry).getTime();
+        const open = { step, hash, expiry, namespace };
         const next = await saveId({ ...current, open });
         // The node may have it even though the answer was lost. From here only the chain decides.
         const answer = await client.sendTransaction(signed).catch(() => undefined);
@@ -186,7 +233,8 @@ export const link = (
 async function registryEvents(client: ConcordiumGRPCClient, registry: Registry, hash: string) {
     const status = await client.getBlockItemStatus(TransactionHash.fromHexString(hash));
     const summary = status.status === TransactionStatusEnum.Finalized ? status.outcome.summary : undefined;
-    if (!summary || !isUpdateContractSummary(summary)) throw new Error('The result of the mint could not be read.');
+    if (!summary || !isUpdateContractSummary(summary))
+        throw new Error('The result of the transaction could not be read.');
     return summary.events.flatMap((e) =>
         e?.tag === TransactionEventTag.Updated &&
         e.address.index === registry.index &&
@@ -194,6 +242,97 @@ async function registryEvents(client: ConcordiumGRPCClient, registry: Registry, 
             ? e.events.map((event) => ContractEvent.toHexString(event).toLowerCase())
             : []
     );
+}
+
+/** The account of the agent on one network, before anything about it is public. */
+const keyOn = (network: UsdcNetwork, { address, privateKey }: Account): KeyLink => ({
+    address,
+    key:
+        network.kind === 'solana'
+            ? { namespace: network.id, type: 'ed25519', hex: solanaPublicKey(address) }
+            : { namespace: network.id, type: 'secp256k1-uncompressed', hex: publicKeyOf(privateKey).slice(2) },
+});
+const tokenOf = (id: AgentId) => BigInt(id.token as string);
+const linkOf = (id: AgentId, namespace?: string) => {
+    const found = linkOn(id, namespace);
+    if (!id.token || !found) throw new Error('This Agent ID has no such link.');
+    return found;
+};
+/** Link step 1. The account agrees with its own signature, and the owner records it in the public key registry. */
+export async function registerKey(
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    id: AgentId,
+    ownerKey: string,
+    network: UsdcNetwork,
+    account: Account
+) {
+    const on = keyOn(network, account);
+    const { namespace } = on.key;
+    const other = (await loadIds(id.network)).find(
+        (i) => i.key !== id.key && i.links?.some((l) => l.registered && l.address === on.address)
+    );
+    if (other) throw new Error(`This account is linked to Agent ID #${other.token}. End that link first.`);
+    const owner = AccountAddress.fromBase58(id.owner);
+    // It can be registered already, for example before this wallet was restored.
+    const registered = (await ownerOfKey(client, registry, on.key)) === id.owner;
+    const next = await saveId(withLink((await reloaded(id)) ?? id, namespace, { ...on, registered }));
+    if (registered) return next;
+    const text = keyText(registry, owner, namespace, on.address);
+    const message = keyRegistration(
+        on.key,
+        (network.kind === 'solana' ? signSolanaText : signText)(text, account.privateKey)
+    );
+    const prepare = () => prepareCall(client, registry, owner, 'CIS-8.registerExternalKey', message);
+    return sendCall(client, registry, next, 'key', ownerKey, prepare, namespace);
+}
+/** Link step 2. The Agent ID refers to the key, so that the key alone is enough to find the agent. */
+export const setReference = (
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    id: AgentId,
+    ownerKey: string,
+    namespace: string
+) => {
+    const owner = AccountAddress.fromBase58(id.owner);
+    const message = referenceBytes(registry, tokenOf(id), linkOf(id, namespace).key);
+    const prepare = () => prepareCall(client, registry, owner, 'CIS-8004.setExternalReference', message);
+    return sendCall(client, registry, id, 'reference', ownerKey, prepare, namespace);
+};
+/** End a link: first the Agent ID forgets the key, then the registration is revoked. The history stays public. */
+export function endLink(
+    client: ConcordiumGRPCClient,
+    registry: Registry,
+    id: AgentId,
+    ownerKey: string,
+    namespace: string
+) {
+    const owner = AccountAddress.fromBase58(id.owner);
+    const on = linkOf(id, namespace);
+    const prepare = () =>
+        on.referenced
+            ? prepareCall(
+                  client,
+                  registry,
+                  owner,
+                  'CIS-8004.setExternalReference',
+                  referenceBytes(registry, tokenOf(id))
+              )
+            : prepareCall(client, registry, owner, 'CIS-8.revoke', keyParameter(on.key));
+    return sendCall(client, registry, id, on.referenced ? 'unreference' : 'revoke', ownerKey, prepare, namespace);
+}
+/** What a finalized step of a link changed, as the registries show it. */
+async function readLink(client: ConcordiumGRPCClient, registry: Registry, id: AgentId) {
+    const { step, hash, namespace } = id.open ?? {};
+    const on = linkOf(id, namespace);
+    if (step === 'reference' || step === 'unreference') {
+        const referenced = step === 'reference';
+        const expected = referenceBytes(registry, tokenOf(id), referenced ? on.key : undefined);
+        const events = await registryEvents(client, registry, hash as string);
+        return hasReference(events, expected) ? { ...on, referenced } : undefined;
+    }
+    const registered = (await ownerOfKey(client, registry, on.key)) === id.owner;
+    return registered === (step === 'key') ? { ...on, registered } : undefined;
 }
 
 /** Read whether the open transaction is final. A failed one can be tried again, because it changed nothing. */
@@ -210,6 +349,11 @@ export async function follow(client: ConcordiumGRPCClient, registry: Registry, i
                 ? 'The Agent Registry refused the transaction. Nothing was changed. You can try again.'
                 : 'The transaction expired before it reached a block. You can try again.'
         );
+    }
+    if (step !== 'mint' && step !== 'link') {
+        const on = await readLink(client, registry, id);
+        if (!on) throw new Error('The registry does not show the expected record yet.');
+        return saveId(withLink(closed, on.key.namespace, on.registered ? on : undefined));
     }
     const owner = AccountAddress.fromBase58(id.owner);
     const token = step === 'mint' ? registeredToken(await registryEvents(client, registry, hash), owner) : undefined;

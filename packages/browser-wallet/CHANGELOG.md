@@ -2,6 +2,80 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.6.1
+
+-   The agent sees the network fee of a CCD payment and the largest payment that still fits with it. A refusal because of the fee alone has its own reason, `network_fee_over_limit`.
+-   The About page shows an address for support.
+
+## 0.6.0
+
+### Added
+
+-   Several agents in one wallet, on this computer and on the web, up to eight. Each one has its own account, limits, history, Agent ID and connection. They can pay at the same time, and pausing or revoking one leaves the others alone.
+-   A list of your agents that shows what each one does and which one waits for you. One passcode turns automatic payments on again for all of them.
+-   Each agent has its own USDC account, with a tab of its own on the USDC pages.
+
+### Changed
+
+-   The wallet refuses two agents that pay from the same account on the same network.
+-   The commands of the companion take the name of the agent, for example `wait codex`. An agent that is connected already keeps working, with its limits, history and USDC account.
+-   Choosing an Agent ID of another agent, or removing an agent that does not answer any more, no longer ends in a connection that cannot be used.
+
+## 0.5.2
+
+-   The overview shows how much USDC you hold on each network.
+-   Going back from a USDC page no longer leaves a black window. The details of a Web3 ID credential had the same mistake. A path without a page now opens the overview.
+
+## 0.5.1
+
+-   The wallet first asks where the agent runs: on the web or on this computer.
+-   Choosing another Agent ID now changes what the agent uses, also for a connected agent.
+-   The companion explains when an app blocks it in a sandbox.
+-   A warning when the agent would pay from the main account.
+
+## 0.5.0
+
+### Added
+
+-   Hold, receive and send USDC on Solana Devnet. The accounts come from the same recovery phrase, at the addresses that other Solana wallets show. The wallet warns before it sends to an address that never held USDC.
+-   Let an agent pay x402 services in USDC on Solana Devnet, within limits of its own. The service pays the network fee. The amount returns to the limits only if the payment expired and the final chain does not contain it.
+-   Link the agent's account on Solana to its Agent ID.
+-   **Add funds** leads from the agent's page to a prepared transfer to the agent's account. The page says when that account is empty.
+
+### Fixed
+
+-   The wallet no longer proposes an empty new account as the owner of an Agent ID. Your main account owns it, and the newest account pays. Both show their balance.
+
+## 0.4.0
+
+### Added
+
+-   Hold, receive and send USDC on XDC Apothem, the test network of XDC. The address is the same as on Base, the balance and the limits are separate. Network fees there are paid in XDC.
+-   Let an agent pay x402 services in USDC on XDC Apothem. `pay_x402` also takes the price from the JSON answer of shops that send no `PAYMENT-REQUIRED` header, such as those of XDC AI.
+-   Link the agent's account on XDC to its Agent ID. If the account on Base is linked already, one step is enough.
+
+### Fixed
+
+-   A changed journal of the companion could make the wallet look for a USDC payment in the wrong place, count it as not paid and give its amount back to the limits. The wallet now also compares network and account with its own record.
+
+## 0.3.0
+
+### Added
+
+-   Link the agent's account on Base to its Agent ID, in two steps and only if the owner wants it. The link uses Concordium's public key registry (CIS-8). A shop that receives a signed payment can then find the Concordium account and the Agent ID behind it. The link is public, and ending it does not delete the history.
+
+## 0.2.1
+
+### Added
+
+-   Hold, receive and send USDC on Base Sepolia, the test network of Base. Your account and the account of your agent come from the same recovery phrase. Only Circle's own USDC contract is used.
+-   Let an agent pay x402 services in USDC on Base Sepolia, by hand or automatically, within its own limits. The agent passes on the price with the new tool `pay_x402` and gets the signed payment back. It counts as spent once it is signed, and returns to the limits only after the chain proves that it expired unused.
+
+### Fixed
+
+-   The globe opens the connected sites. It opened the account list, which the account name below it opens as well.
+-   The right passcode no longer shows as incorrect after Chrome stopped the idle background of the wallet, for example when opening the seed phrase. The wallet asks for the passcode again before it opens a page that needs it, such as saving the seed phrase or sending.
+
 ## 0.1.0
 
 ### Added

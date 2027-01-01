@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { service } = require('./live-service.cjs');
+const { seats } = require('./live-seats.cjs');
 const { address, sameAccount } = require('./live-policy.cjs');
 const testnet = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const payer = '4inf4g36xDEQmjxDbbkqeHD2HNg9v7dohXUDH5S9en4Th53kxm';
@@ -23,7 +24,88 @@ const profile = {
 };
 const order = { order: 'one', origin: 'https://shop.example', payTo: shop, asset: 'CCD', amount: '2000000' };
 
+/** Several agents on one computer: nothing of one reaches the other, and an update loses nothing. */
+async function several() {
+    const labels = { codex: 'Codex', 'claude-code': 'Claude Code' };
+    const disk = new Map();
+    const open = () =>
+        seats({
+            labels,
+            client: profile.client,
+            names: () => [...disk.keys()].filter((n) => n !== 'main'),
+            load: (n) => JSON.parse(disk.get(n) ?? 'null'),
+            save: (state, n) => disk.set(n, JSON.stringify(state)),
+        });
+    let app = open();
+    const agent = (name, op, args = {}) => app.dispatch({ role: 'agent', agent: name, op, args });
+    const wallet = (name, op, auth, args = {}) => app.dispatch({ role: 'wallet', agent: name, op, auth, args });
+    const hello = async () =>
+        Object.fromEntries(
+            (await app.dispatch({ role: 'wallet', op: 'hello' })).agents.map((a) => [a.agent, a.requested])
+        );
+    const join = async (name, change = {}) => {
+        const { auth, epoch } = await wallet(name, 'pair');
+        await wallet(name, 'configure', auth, { epoch, profile: { ...profile, ...change } });
+        return auth;
+    };
+
+    await assert.rejects(agent('constructor', 'connect', { app: 'x' }), /unknown_agent/);
+    await assert.rejects(wallet('codex', 'pair'), /not_found/);
+    await agent('codex', 'connect', { app: 'Codex' });
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    assert.deepEqual(await hello(), { main: null, codex: 'Codex', 'claude-code': 'Claude Code' });
+    const codex = await join('codex');
+    await assert.rejects(agent('claude-code', 'get_budget'), /not_paired/);
+    const claude = await join('claude-code', { payer: shop, rules: { ...profile.rules, recipients: [payer] } });
+
+    // Both may have a request at the same time, and neither sees, pays or changes that of the other.
+    const one = await agent('codex', 'propose_payment', order);
+    const two = await agent('claude-code', 'propose_payment', { ...order, payTo: payer });
+    assert.deepEqual([one.status, two.status], ['pending', 'pending']);
+    await assert.rejects(agent('claude-code', 'payment_status', { id: one.id }), /not_found/);
+    await assert.rejects(agent('claude-code', 'cancel_proposal', { id: one.id }), /not_found/);
+    await assert.rejects(agent('claude-code', 'propose_payment', order), /invalid_address|recipient_blocked/);
+    await assert.rejects(wallet('codex', 'status', claude), /unpaired/);
+    await assert.rejects(wallet('claude-code', 'status', codex), /unpaired/);
+    const { epoch } = await wallet('codex', 'status', codex);
+    await wallet('codex', 'claim', codex, { epoch, id: one.id, fee: '0' });
+    const spent = async (name, auth) => (await wallet(name, 'status', auth)).books.CCD.spent;
+    assert.deepEqual([await spent('codex', codex), await spent('claude-code', claude)], ['2000000', '0']);
+
+    // Pausing or revoking one leaves the other one alone, also after a restart.
+    await wallet('codex', 'lock', codex);
+    app = open();
+    assert.equal((await agent('claude-code', 'payment_status', { id: two.id })).status, 'pending');
+    await assert.rejects(agent('codex', 'propose_payment', { ...order, order: 'two' }), /inactive/);
+    const { epoch: last } = await wallet('codex', 'status', codex);
+    await wallet('codex', 'revoke', codex, { epoch: last });
+    await assert.rejects(agent('codex', 'get_budget'), /not_paired/);
+    assert.equal((await agent('claude-code', 'get_budget')).payer, shop);
+
+    // An agent that an earlier version connected is still the same one, under its name and without it.
+    disk.clear();
+    app = open();
+    await agent('main', 'connect', { app: 'Codex' });
+    const before = await join('main');
+    const kept = await agent(undefined, 'propose_payment', order);
+    assert.equal((await agent('codex', 'payment_status', { id: kept.id })).id, kept.id);
+    await agent('codex', 'connect', { app: 'Codex' });
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    assert.deepEqual(await hello(), { main: 'Codex', 'claude-code': 'Claude Code' });
+    assert.equal((await wallet('main', 'status', before)).orders.length, 1);
+    // Without a name only an agent that is alone can be meant.
+    disk.clear();
+    app = open();
+    await agent('codex', 'connect', { app: 'Codex' });
+    await join('codex');
+    assert.equal((await agent(undefined, 'get_budget')).payer, payer);
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    await assert.rejects(agent(undefined, 'get_budget'), /not_paired/);
+    console.log('several agents ok');
+}
+
 async function main() {
+    await several();
     assert.equal(address(payer).length, 64);
     assert(!sameAccount(payer, shop));
     for (const bad of [payer.slice(0, -1), payer.slice(0, -1) + 'n', '', null, '0'.repeat(50)])
@@ -274,6 +356,32 @@ async function main() {
     await wallet('decline', { id: a4.id, reason: 'insufficient_funds' });
     const refused = await agent('payment_status', { id: a4.id });
     assert.deepEqual([refused.status, refused.reason], ['declined', 'insufficient_funds']);
+    // The wallet reports the fee. Then the agent sees what fits, and learns when only the fee is in the way.
+    const report = (values, by = auth) => app.dispatch({ role: 'wallet', op: 'fees', auth: by, args: { values } });
+    const budget = async (i = 0) => (await agent('get_budget')).assets[i];
+    assert.equal((await budget()).networkFee, undefined);
+    await assert.rejects(agent('fees', { values: { CCD: '1' } }));
+    await assert.rejects(report({ CCD: '1' }, 'x'), /unpaired/);
+    for (const bad of [{ CCD: '-1' }, { CCD: 1 }, { OTHER: '1' }, { constructor: '1' }]) await assert.rejects(report(bad));
+    assert.equal((await budget()).networkFee, undefined);
+    const untouched = disk;
+    await report({ CCD: '2500000', EURX: '4000000' });
+    assert.equal(disk, untouched, 'a fee must not write to disk');
+    assert.deepEqual([(await budget()).networkFee, (await budget()).largestPaymentNow], ['2500000', '2500000']);
+    assert.deepEqual([(await budget(1)).networkFee, (await budget(1)).largestPaymentNow], ['4000000', '3000000']);
+    await assert.rejects(buy('f1', { amount: '2500001' }), /^Error: network_fee_over_limit$/);
+    await assert.rejects(buy('f1', { amount: '3000001' }), /^Error: over_limit$/);
+    await report({ CCD: '5000001', EURX: '5000001' });
+    assert.deepEqual([(await budget()).largestPaymentNow, (await budget(1)).largestPaymentNow], ['0', '0']);
+    await assert.rejects(buy('f1', { asset: 'EURX', amount: '1' }), /network_fee_over_limit/);
+    await report({ CCD: '2500000' });
+    // The same order can be asked again with an amount that fits, and the exact fee decides when it is paid.
+    const f1 = await buy('f1', { amount: '2500000' });
+    await assert.rejects(wallet('claim', { id: f1.id, fee: '2500001' }), /network_fee_over_limit/);
+    await wallet('decline', { id: f1.id, reason: 'network_fee_over_limit' });
+    assert.equal((await agent('payment_status', { id: f1.id })).reason, 'network_fee_over_limit');
+    time += 900000;
+    assert.equal((await budget()).networkFee, undefined, 'an old fee is not shown');
     // Without a CCD limit there is nothing to pay automatic fees from.
     const { EURX } = profile.rules.assets;
     await wallet('configure', { profile: allow({ expires: time + day, assets: { EURX } }) });
@@ -283,8 +391,251 @@ async function main() {
     await wallet('lock');
     assert.equal((await watch()).paused, true);
     assert.match(await mode(), /are off now/);
+    await usdcRules();
     console.log('live policy ok');
     await processes();
+}
+
+/** USDC on Base and XDC. The agent passes on the price of an x402 shop and gets a signed payment back. */
+async function usdcRules() {
+    let time = Date.parse('2026-01-01T12:00:00Z');
+    let disk = null;
+    const open = () =>
+        service({
+            client: profile.client,
+            now: () => time,
+            load: () => JSON.parse(disk),
+            save: (s) => {
+                disk = JSON.stringify(s);
+            },
+        });
+    let app = open();
+    const base = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+    const payTo = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
+    const limits = { decimals: 6, per: '1000000', daily: '1500000', total: '2000000', count: 9 };
+    const offer = {
+        scheme: 'exact',
+        network: 'eip155:84532',
+        asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+        amount: '1000000',
+        payTo,
+        maxTimeoutSeconds: 300,
+        extra: { name: 'USDC', version: '2' },
+    };
+    const header = (accepts, change = {}) =>
+        Buffer.from(
+            JSON.stringify({ x402Version: 2, resource: { url: 'https://shop.example/report' }, accepts, ...change })
+        ).toString('base64');
+    const agent = (op, args = {}) => app.dispatch({ role: 'agent', op, args });
+    const buy = (name, change = {}) =>
+        agent('pay_x402', { order: name, payment_required: header([{ ...offer, ...change }]) });
+    await agent('connect', { app: 'Claude' });
+    let { auth, epoch } = await app.dispatch({ role: 'wallet', op: 'pair', args: {} });
+    const wallet = async (op, args) => {
+        const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
+        const r = await app.dispatch({ role: 'wallet', op, auth, args: bound ? { epoch, ...args } : args });
+        epoch = r.epoch;
+        return r;
+    };
+    const allow = (change = {}, rules = {}) =>
+        wallet('configure', {
+            profile: {
+                ...profile,
+                base,
+                rules: { assets: { 'base:USDC': limits }, recipients: null, expires: 0, ...rules },
+                ...change,
+            },
+        });
+    const mainnet = '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478';
+    await assert.rejects(allow({ network: mainnet }), /unsupported_asset/);
+    await assert.rejects(allow({ base: undefined }), /unsupported_asset/);
+    await assert.rejects(allow({ base: '0x1' }), /invalid_address/);
+    await assert.rejects(allow({}, { assets: { 'base:USDC': { ...limits, decimals: 18 } } }), /invalid_decimals/);
+    await assert.rejects(allow({}, { recipients: [base.toLowerCase()] }), /invalid_recipients/);
+    // Without a limit for USDC there is no USDC payment.
+    await allow({}, { assets: { CCD: caps } });
+    await assert.rejects(buy('u0'), /unsupported_asset/);
+    await allow();
+    const [asset] = (await agent('get_budget')).assets;
+    assert.deepEqual([asset.network, asset.payer, asset.tool], ['eip155:84532', base, 'pay_x402']);
+
+    // Only the official contract on the chosen network, described as Circle describes it.
+    for (const change of [
+        { asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7f' },
+        { asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+        { network: 'eip155:8453' },
+        { network: 'base-sepolia' },
+        { scheme: 'upto' },
+        { extra: { name: 'USD Coin', version: '2' } },
+        { extra: { name: 'USDC', version: '1' } },
+        { extra: { name: 'USDC', version: '2', assetTransferMethod: 'permit2' } },
+        { extra: undefined },
+    ])
+        await assert.rejects(buy('bad', change), /unsupported_offer/);
+    for (const change of [{ maxTimeoutSeconds: 0 }, { maxTimeoutSeconds: '300' }])
+        await assert.rejects(buy('bad', change), /invalid_offer/);
+    for (const amount of ['0', '-1', '1.5', 1000000, '0x10'])
+        await assert.rejects(buy('bad', { amount }), /invalid_units/);
+    for (const to of ['0x0000000000000000000000000000000000000000', shop, '0x12', null])
+        await assert.rejects(buy('bad', { payTo: to }), /invalid_address/);
+    await assert.rejects(buy('bad', { payTo: base.toLowerCase() }), /invalid_address/);
+    for (const text of [
+        '',
+        'not json',
+        'e30=',
+        header([offer], { x402Version: 3 }),
+        '{"x402Version":2',
+        '{}',
+        header([offer], { resource: {} }),
+        5,
+    ])
+        await assert.rejects(agent('pay_x402', { order: 'bad', payment_required: text }), /invalid_offer/);
+    await assert.rejects(
+        agent('pay_x402', {
+            order: 'bad',
+            payment_required: header([offer], { resource: { url: 'http://shop.example' } }),
+        }),
+        /invalid_merchant/
+    );
+    await assert.rejects(buy('bad', { amount: '1000001' }), /over_limit/);
+    // The tool for Concordium cannot reach the account on Base, and the other way round.
+    for (const change of [{ asset: 'base:USDC' }, { payTo }, { asset: 'base:USDC', payTo }])
+        await assert.rejects(agent('propose_payment', { ...order, ...change }), /unsupported_asset|invalid_address/);
+    await allow({}, { recipients: [shop] });
+    await assert.rejects(buy('bad'), /recipient_blocked/);
+    await allow({}, { recipients: [shop, payTo.toLowerCase()] });
+
+    // The right offer is found among others. Asking again returns the same request, and a new price is a conflict.
+    const args = { order: 'u1', payment_required: header([{ ...offer, network: 'eip155:1' }, offer]) };
+    const u1 = await agent('pay_x402', args);
+    assert.equal((await agent('pay_x402', args)).id, u1.id);
+    await assert.rejects(buy('u1', { amount: '999999' }), /order_conflict/);
+    assert.deepEqual([u1.status, u1.network, u1.asset], ['pending', 'eip155:84532', 'base:USDC']);
+    const parallel = await Promise.allSettled([buy('u2'), buy('u3')]);
+    assert(parallel.every((r) => r.status === 'rejected' && r.reason.message === 'review_pending'));
+
+    // Reserved before the signature exists, and the agent sees the signature only after it was recorded.
+    const signed = { id: u1.id, hash: tx, expiry: time + 300000, payment: 'c2lnbmVk' };
+    await wallet('claim', { id: u1.id, fee: '0' });
+    assert.equal((await wallet('status', {})).books['base:USDC'].spent, '1000000');
+    assert.equal((await agent('payment_status', { id: u1.id })).payment_signature, undefined);
+    await assert.rejects(wallet('signed', { ...signed, payment: undefined }), /invalid_transaction/);
+    await assert.rejects(wallet('signed', { ...signed, payment: '<script>' }), /invalid_transaction/);
+    await wallet('signed', signed);
+    const handed = await agent('payment_status', { id: u1.id });
+    assert.deepEqual(
+        [handed.status, handed.payment_signature, handed.transaction],
+        ['submitted', 'c2lnbmVk', undefined]
+    );
+    // What was signed cannot be released, cancelled or signed twice. It stays spent over a restart and a pause.
+    await assert.rejects(wallet('release', { id: u1.id }), /already_handled/);
+    await assert.rejects(agent('cancel_proposal', { id: u1.id }), /already_handled/);
+    await assert.rejects(wallet('signed', signed), /already_handled/);
+    app = open();
+    await wallet('lock', {});
+    await allow();
+    await assert.rejects(buy('u4'), /over_limit/);
+    const u5 = await buy('u5', { amount: '500000' });
+    await wallet('claim', { id: u5.id, fee: '0' });
+    await wallet('signed', { ...signed, id: u5.id, hash: 'ac'.repeat(32) });
+    await assert.rejects(buy('u6', { amount: '1' }), /over_limit/);
+    // Only the outcome on chain changes that.
+    await wallet('settle', { id: u1.id, outcome: 'finalized', block });
+    await wallet('settle', { id: u5.id, outcome: 'not_included', block: null });
+    const done = await agent('payment_status', { id: u1.id });
+    assert.deepEqual([done.status, done.payment_signature], ['finalized', undefined]);
+    assert.equal((await wallet('status', {})).books['base:USDC'].spent, '1000000');
+    await assert.rejects(buy('u7'), /over_limit/);
+    const u8 = await buy('u8', { amount: '500000' });
+    assert.equal(u8.status, 'pending');
+    await agent('cancel_proposal', { id: u8.id });
+
+    // USDC on XDC has its own limits. Without them an offer there is not taken, also next to one on Base.
+    const xdc = { ...offer, network: 'eip155:51', asset: '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4' };
+    await assert.rejects(buy('x0', xdc), /unsupported_offer/);
+    await allow({}, { assets: { 'xdc:USDC': limits } });
+    await assert.rejects(buy('x0'), /unsupported_offer/);
+    for (const change of [{ network: 'eip155:50' }, { asset: offer.asset }, { network: offer.network }])
+        await assert.rejects(buy('x0', { ...xdc, ...change }), /unsupported_offer/);
+    const x1 = await agent('pay_x402', { order: 'x1', payment_required: header([offer, xdc]) });
+    assert.deepEqual([x1.network, x1.asset], ['eip155:51', 'xdc:USDC']);
+    await wallet('claim', { id: x1.id, fee: '0' });
+    const { books } = await wallet('status', {});
+    assert.equal(books['xdc:USDC'].spent, '1000000');
+    await wallet('signed', { ...signed, id: x1.id, hash: 'ad'.repeat(32) });
+    // Shops of XDC AI send no header. They answer with both versions in JSON, and name themselves only in the first.
+    const v1 = { scheme: 'exact', network: 'xdc', maxAmountRequired: '1000000', payTo, maxTimeoutSeconds: 120 };
+    const both = (resource) =>
+        JSON.stringify({
+            x402Version: 1,
+            accepts: [
+                { ...v1, resource },
+                { x402Version: 2, ...xdc, amount: '5' },
+            ],
+        });
+    const x2 = await agent('pay_x402', { order: 'x2', payment_required: both('https://api.shop.example/v1/x') });
+    assert.deepEqual([x2.amount, x2.status], ['5', 'pending']);
+    const [stored] = (await wallet('status', {})).orders;
+    assert.deepEqual([stored.origin, stored.offer.accepted.amount], ['https://api.shop.example', '5']);
+    await agent('cancel_proposal', { id: x2.id });
+    await assert.rejects(agent('pay_x402', { order: 'x3', payment_required: both(undefined) }), /invalid_offer/);
+
+    // USDC on Solana has an account of its own. The service pays the network fee, so it has to name who does.
+    const mint = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+    const sol = 'AqynRZwvVqUPRwRJXvm6odUb3t93fDjnWe3p6BeuUFxD';
+    const seller = 'CqMbRgMuEhQi9BUS8xP44Wk5nENm48FqJnfjEi4eNb1k';
+    const feePayer = 'CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5';
+    const onSolana = {
+        scheme: 'exact',
+        network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+        asset: mint,
+        amount: '400000',
+        payTo: seller,
+        maxTimeoutSeconds: 60,
+        extra: { feePayer, transactionVersions: [0, 1] },
+    };
+    const assets = { 'sol:USDC': limits };
+    await assert.rejects(allow({}, { assets }), /unsupported_asset/);
+    for (const wrong of [base, shop, `${sol}1`, sol.slice(2), '1'.repeat(44), 5])
+        await assert.rejects(allow({ sol: wrong }, { assets }), /invalid_address/);
+    await assert.rejects(allow({ sol }, { assets, recipients: [sol] }), /invalid_recipients/);
+    await allow({ sol, base: undefined }, { assets, recipients: [shop, seller] });
+    await assert.rejects(buy('s0'), /unsupported_offer/);
+    for (const change of [
+        { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' },
+        { asset: mint.toLowerCase() },
+        { asset: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+        { scheme: 'upto' },
+    ])
+        await assert.rejects(buy('s0', { ...onSolana, ...change }), /unsupported_offer/);
+    for (const change of [
+        { feePayer: undefined },
+        { feePayer: base },
+        { splits: [{ payTo: sol, amount: '1' }] },
+        { splits: 'x' },
+        { ataCreationRequired: true },
+        { transactionVersions: [1] },
+        { memo: 'x'.repeat(257) },
+        { memo: 5 },
+    ])
+        await assert.rejects(buy('s0', { ...onSolana, extra: { ...onSolana.extra, ...change } }), /unsupported_offer/);
+    await assert.rejects(buy('s0', { ...onSolana, extra: { feePayer: sol } }), /invalid_address/);
+    await assert.rejects(buy('s0', { ...onSolana, payTo: sol }), /invalid_address/);
+    for (const to of [payTo, shop, seller.slice(2)])
+        await assert.rejects(buy('s0', { ...onSolana, payTo: to }), /invalid_address/);
+    await assert.rejects(buy('s0', { ...onSolana, payTo: feePayer }), /recipient_blocked/);
+    await assert.rejects(buy('s0', { ...onSolana, amount: '1000001' }), /over_limit/);
+    const s1 = await buy('s1', { ...onSolana, extra: { ...onSolana.extra, memo: 'order 7' } });
+    assert.deepEqual([s1.network, s1.asset], [onSolana.network, 'sol:USDC']);
+    const [held] = (await agent('get_budget')).assets;
+    assert.deepEqual([held.network, held.payer, held.tool], [onSolana.network, sol, 'pay_x402']);
+    await wallet('claim', { id: s1.id, fee: '0' });
+    await wallet('signed', { ...signed, id: s1.id, hash: 'ae'.repeat(32) });
+    // The wallet needs the signed transaction again to find it on the chain.
+    const open1 = (await wallet('status', {})).orders.find((o) => o.id === s1.id);
+    assert.deepEqual([open1.payment, open1.payer], ['c2lnbmVk', sol]);
+    await wallet('settle', { id: s1.id, outcome: 'rejected', block });
+    assert.equal((await wallet('status', {})).books['sol:USDC'].spent, '0');
 }
 
 /** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */
@@ -324,12 +675,15 @@ async function processes() {
                 const r = run(download, 'setup', '--agent', agent, '--extension', id);
                 assert.equal(r.status, 0, r.stderr);
             }
-        const command = { command: process.execPath, args: [installed, 'mcp'] };
+        const command = (agent) => ({ command: process.execPath, args: [installed, 'mcp', agent] });
         const servers = (file) => JSON.parse(fs.readFileSync(file)).mcpServers;
-        assert.deepEqual(servers(desktop), { mine: { command: 'x' }, 'agent-os-wallet': command });
+        assert.deepEqual(servers(desktop), {
+            mine: { command: 'x' },
+            'agent-os-wallet': command('claude-desktop'),
+        });
         assert.equal(JSON.parse(fs.readFileSync(desktop)).theme, 'dark');
-        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['agent-os-wallet'], command);
-        assert.deepEqual(servers(at('.cursor/mcp.json'))['agent-os-wallet'], command);
+        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['agent-os-wallet'], command('antigravity'));
+        assert.deepEqual(servers(at('.cursor/mcp.json'))['agent-os-wallet'], command('cursor'));
         const toml = fs.readFileSync(at('.codex/config.toml'), 'utf8');
         assert(toml.startsWith('model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n\n[mcp_servers.agent-os-wallet'));
         assert.equal(toml.split('[mcp_servers.agent-os-wallet]').length, 2);
@@ -358,7 +712,8 @@ async function processes() {
             const r = spawnSync(manifest.path, [origin], options);
             return r.status === 0 ? JSON.parse(r.stdout.subarray(4)) : undefined;
         };
-        assert.equal(native({ op: 'hello' }).result.requested, 'Cursor');
+        const asking = ({ result }) => result.agents.filter((a) => a.requested).map((a) => a.agent);
+        assert.deepEqual(asking(native({ op: 'hello' })), ['claude-desktop', 'chatgpt', 'antigravity', 'cursor']);
         assert.equal(native({ op: 'hello' }, 'https://evil.example'), undefined);
         // A wallet that pays automatically keeps one process and sends it many messages, in any chunks.
         const open = spawnSync(manifest.path, manifest.allowed_origins, {
@@ -369,29 +724,46 @@ async function processes() {
         const replies = [];
         for (let rest = open.stdout; rest.length; rest = rest.subarray(4 + rest.readUInt32LE()))
             replies.push(JSON.parse(rest.subarray(4, 4 + rest.readUInt32LE())));
-        assert.deepEqual([replies.length, replies[1].error, replies[2].result.requested], [3, 'unpaired', 'Cursor']);
-        const { result } = native({ op: 'pair' });
+        assert.deepEqual([replies.length, replies[1].error, asking(replies[2]).length], [3, 'unpaired', 4]);
+        const { result } = native({ op: 'pair', agent: 'cursor' });
         const configured = native({
             op: 'configure',
+            agent: 'cursor',
             auth: result.auth,
             args: { epoch: result.epoch, profile: { ...profile, client: result.client } },
         });
         assert(!configured.error, configured.error);
-        assert(run(installed, 'wait').stdout.startsWith('Connected.'));
-        assert.equal(JSON.parse(run(installed, 'call', 'propose_payment', '{}').stdout).error, 'invalid_input');
+        assert(run(installed, 'wait', 'cursor').stdout.startsWith('Connected.'));
+        assert.equal(JSON.parse(run(installed, 'call', 'chatgpt', 'get_budget').stdout).error, 'not_paired');
+        // A sandbox around the agent's commands forbids the connection. The message must say what to do.
+        const sandbox = path.join(home, 'sandbox.cjs');
+        fs.writeFileSync(
+            sandbox,
+            "const s=require('node:net');s.connect=()=>{const c=new s.Socket();setImmediate(()=>c.destroy(Object.assign(new Error('connect EPERM'),{code:'EPERM'})));return c}"
+        );
+        const refused = spawnSync(process.execPath, ['-r', sandbox, installed, 'wait', 'cursor'], {
+            env,
+            encoding: 'utf8',
+        });
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /^blocked_by_sandbox \(EPERM\)\n.*outside the sandbox/);
+        assert.equal(
+            JSON.parse(run(installed, 'call', 'cursor', 'propose_payment', '{}').stdout).error,
+            'invalid_input'
+        );
 
         // Kill the service without cleanup. Several programs that need it at once start exactly one.
         assert.equal(services().length, 1);
         process.kill(Number(services()[0]), 'SIGKILL');
         const calls = Array.from({ length: 6 }, () => {
-            const child = spawn(process.execPath, [installed, 'call', 'get_budget'], { env });
+            const child = spawn(process.execPath, [installed, 'call', 'cursor', 'get_budget'], { env });
             return once(child, 'exit').then(([code]) => code);
         });
         assert.deepEqual(await Promise.all(calls), [0, 0, 0, 0, 0, 0]);
         await new Promise((resolve) => setTimeout(resolve, 2500));
         assert.equal(services().length, 1);
 
-        const mcp = spawn(process.execPath, [installed, 'mcp'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+        const mcp = spawn(process.execPath, [installed, 'mcp', 'cursor'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
         children.push(mcp);
         const lines = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
         const rpc = async (method, params, rpcId = 1) => {
@@ -402,7 +774,7 @@ async function processes() {
         mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
         assert.deepEqual(
             (await rpc('tools/list')).tools.map((t) => t.name),
-            ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal']
+            ['get_budget', 'propose_payment', 'pay_x402', 'payment_status', 'cancel_proposal']
         );
         const propose = async (args) =>
             JSON.parse((await rpc('tools/call', { name: 'propose_payment', arguments: args })).content[0].text);

@@ -30,6 +30,7 @@ import viewSeedPhrase from '@popup/pages/ViewSeedPhrase/i18n/en';
 
 // Wallet-X locales
 import onboarding from '@popup/popupX/pages/Onboarding/i18n/en';
+import base from '@popup/popupX/pages/Base/i18n/en';
 import receiveFunds from '@popup/popupX/pages/ReceiveFunds/i18n/en';
 import onramp from '@popup/popupX/pages/Onramp/i18n/en';
 import sendFunds from '@popup/popupX/pages/SendFunds/i18n/en';
@@ -97,6 +98,7 @@ const t = {
     viewSeedPhrase,
     x: {
         onboarding,
+        base,
         receiveFunds,
         onramp,
         sendFunds,

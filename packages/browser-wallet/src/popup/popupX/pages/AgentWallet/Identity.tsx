@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { AccountAddress, ConcordiumGRPCClient } from '@concordium/web-sdk';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom } from '@popup/store/settings';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
+import { usdcNetworks } from '@shared/usdc';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import {
     adopt,
@@ -20,6 +22,7 @@ import {
 import { fromUnits, short } from './model';
 import { Row } from './parts';
 import { ownerFee, publicCard, Registry, tokenHex } from './registry';
+import UsdcLink from './UsdcLink';
 
 const FOLLOW_INTERVAL = 3000;
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
@@ -29,39 +32,74 @@ export const explorerLink = ({ network, index, subindex }: Registry, token: stri
 type Account = { address: string; name: string };
 type Props = {
     accounts: Account[];
-    current: string;
     /** The account that the connected agent already pays from. */
     payer?: string;
+    /** The account to start with for an agent that is not connected yet. */
+    suggested: string;
     registry: Registry;
     ids: AgentId[];
     change: (ids: AgentId[]) => void;
+    /** The ID that the connected agent uses. It is shown first. */
+    current?: string;
+    /** The name of another connected agent that already pays from the account of this ID. */
+    user: (id: AgentId) => string | undefined;
+    /** The owner looks at another finished Agent ID. */
+    select: (id: AgentId) => void;
     /** What the owner does next with a finished Agent ID. */
     next: (id: AgentId) => { text: string; go: () => Promise<void> | void } | undefined;
     skip?: () => void;
     /** Open the page of the wallet that creates an account. */
     create: () => void;
 };
+
+/** What each account can spend, in microCCD. */
+function useHoldings(client: ConcordiumGRPCClient, accounts: string[]) {
+    const [held, setHeld] = useState<Record<string, bigint>>({});
+    useEffect(() => {
+        let stopped = false;
+        accounts.forEach((address) =>
+            client.getAccountInfo(AccountAddress.fromBase58(address)).then(
+                ({ accountAvailableBalance: { microCcdAmount } }) =>
+                    !stopped && setHeld((all) => ({ ...all, [address]: microCcdAmount })),
+                () => undefined
+            )
+        );
+        return () => {
+            stopped = true;
+        };
+    }, [client, accounts.join()]);
+    return held;
+}
 type CardChoice = 'sign' | 'own' | 'none';
 
-export default function Identity({
-    accounts,
-    current,
-    payer: paying,
-    registry,
-    ids,
-    change,
-    next,
-    skip,
-    create,
-}: Props) {
+export default function Identity(props: Props) {
+    const {
+        accounts,
+        payer: paying,
+        suggested,
+        registry,
+        ids,
+        change,
+        current,
+        user,
+        select,
+        next,
+        skip,
+        create,
+    } = props;
     const client = useAtomValue(grpcClientAtom);
-    const [shown, show] = useState<string | undefined>(() => ids.find((id) => !isComplete(id))?.key ?? ids[0]?.key);
+    const [shown, show] = useState<string | undefined>(
+        () => (ids.find((id) => !isComplete(id)) ?? ids.find((id) => id.token && id.token === current) ?? ids[0])?.key
+    );
     const [form, setForm] = useState<'new' | 'existing' | undefined>(ids.length ? undefined : 'new');
     const [name, setName] = useState('');
-    // The agent should pay from another account than the one that owns the ID.
+    // The first account is the main one, and the newest is most likely the one that was made for the agent. Do not
+    // depend on the account that is open: after creating one for the agent, that is often the new one.
     const other = (address?: string) => accounts.find((a) => a.address !== address)?.address ?? accounts[0].address;
-    const [owner, setOwner] = useState(current === paying ? other(paying) : current);
-    const [payer, setPayer] = useState(paying ?? other(current));
+    const [owner, setOwner] = useState(other(paying));
+    const [payer, setPayer] = useState(paying ?? suggested);
+    const held = useHoldings(client, form === 'new' ? [owner, payer] : []);
+    const mixedUp = owner !== payer && (held[payer] ?? BigInt(0)) > (held[owner] ?? held[payer]);
     const [choice, setChoice] = useState<CardChoice>('sign');
     const [url, setUrl] = useState('');
     const [digest, setDigest] = useState('');
@@ -104,7 +142,7 @@ export default function Identity({
             setBusy('');
         }
     }
-    useEffect(() => setError(''), [form, name, owner, payer, choice, url, digest, token]);
+    useEffect(() => setError(''), [form, shown, name, owner, payer, choice, url, digest, token]);
 
     // Follow a sent transaction, also after the wallet was closed and opened again.
     const open = id?.open?.hash;
@@ -142,7 +180,7 @@ export default function Identity({
             </button>
         );
     }
-    const accountSelect = (title: string, value: string, set: (v: string) => void, ownerToo = false) => (
+    const accountSelect = (title: string, hint: string, value: string, set: (v: string) => void, ownerToo = false) => (
         <label>
             {title}
             <select value={value} onChange={(e) => set(e.target.value)}>
@@ -153,6 +191,10 @@ export default function Identity({
                     </option>
                 ))}
             </select>
+            <small>
+                {hint}
+                {held[value] !== undefined && ` Holds ${fromUnits(held[value].toString(), 6)} CCD.`}
+            </small>
         </label>
     );
     const alert = error && <p role="alert">{error}</p>;
@@ -206,11 +248,37 @@ export default function Identity({
                         onChange={(e) => setName(e.target.value)}
                     />
                 </label>
-                {accountSelect('Owner account', owner, (address) => {
+                {accountSelect('Your main account', 'It owns the ID. The agent cannot use it.', owner, (address) => {
                     setOwner(address);
                     if (address === payer) setPayer(other(address));
                 })}
-                {accountSelect('Account the agent pays from', payer, setPayer, true)}
+                {accountSelect(
+                    'The agent’s own account',
+                    'The agent pays from it. Keep only what it may spend there.',
+                    payer,
+                    setPayer,
+                    true
+                )}
+                {mixedUp && (
+                    <>
+                        <p role="alert">The agent’s account holds more than your main account. Are the two mixed up?</p>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setOwner(payer);
+                                setPayer(owner);
+                            }}
+                        >
+                            Swap the two accounts
+                        </button>
+                    </>
+                )}
+                {owner === payer && accounts.length > 1 && (
+                    <p role="alert">
+                        The agent would then pay from your main account. Choose another account for it, and keep there
+                        only what it may spend.
+                    </p>
+                )}
                 {accounts.length < 2 && (
                     <>
                         <small>Your agent should pay from an account of its own, with only what it may spend.</small>
@@ -352,7 +420,14 @@ export default function Identity({
             {ids.length > 1 && (
                 <label>
                     Agent
-                    <select value={id.key} onChange={(e) => show(e.target.value)}>
+                    <select
+                        value={id.key}
+                        onChange={(e) => {
+                            show(e.target.value);
+                            const picked = ids.find((i) => i.key === e.target.value);
+                            if (picked && isComplete(picked)) select(picked);
+                        }}
+                    >
                         {ids.map((i) => (
                             <option value={i.key} key={i.key}>
                                 {i.token ? `#${i.token} · ${i.name}` : `${i.name} (not finished)`}
@@ -392,6 +467,10 @@ export default function Identity({
                     the new key on record for later. The account and payments still use the key of the chain.
                 </small>
             )}
+            {isComplete(id) && id.token === current && <small>Your connected agent uses this ID.</small>}
+            {user(id) && (
+                <small>{user(id)} already pays from the account of this ID. Choose or create another one.</small>
+            )}
             {!isComplete(id) && !id.open && id.token && (
                 <small>The ID exists. This last step tells everyone which account pays for the agent.</small>
             )}
@@ -403,6 +482,28 @@ export default function Identity({
                     change(left);
                     if (!left.length) setForm('new');
                 })}
+            {isComplete(id) &&
+                seed &&
+                usdcNetworks(registry.genesis).map((chain) => (
+                    <UsdcLink
+                        key={id.key + chain.id}
+                        client={client}
+                        registry={registry}
+                        id={id}
+                        network={chain}
+                        seed={seed}
+                        ownerKey={ownerKey}
+                        owner={label(id.owner)}
+                        cost={cost}
+                        busy={busy}
+                        act={(working, task) =>
+                            run(working, async () => {
+                                await task();
+                                await refresh();
+                            })
+                        }
+                    />
+                ))}
             {isComplete(id) && (
                 <button type="button" disabled={Boolean(busy)} onClick={() => setForm('new')}>
                     Create another Agent ID

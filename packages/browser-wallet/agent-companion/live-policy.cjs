@@ -7,6 +7,33 @@ const networks = Object.freeze({
     '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478': 'mainnet',
     '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': 'testnet',
 });
+/** USDC next to each Concordium network. Only Circle's own contracts count. Mainnet follows after the tests. */
+const usdcNetworks = Object.freeze({
+    '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': {
+        'base:USDC': {
+            id: 'eip155:84532',
+            contract: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
+            name: 'USDC',
+            version: '2',
+        },
+        'xdc:USDC': {
+            id: 'eip155:51',
+            contract: '0xb5ab69f7bbada22b28e79c8ffaece55ef1c771d4',
+            name: 'USDC',
+            version: '2',
+        },
+        'sol:USDC': {
+            id: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+            mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
+        },
+    },
+});
+const isUsdc = (asset) => ['base:USDC', 'xdc:USDC', 'sol:USDC'].includes(asset);
+/** Base and XDC use one account, and Solana uses another. */
+const usdcAccount = (grant, asset) => (asset === 'sol:USDC' ? grant.sol : grant.base);
+/** Where an asset lives, or undefined if it is not USDC on a network that belongs to this Concordium network. */
+const usdcNetwork = (network, asset) =>
+    Object.hasOwn(usdcNetworks, network) && isUsdc(asset) ? usdcNetworks[network][asset] : undefined;
 const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const reviewTime = 600000;
 const dayTime = 86400000;
@@ -26,8 +53,31 @@ function address(value) {
     requireThat(twice.subarray(0, 4).equals(bytes.subarray(33)), 'invalid_address');
     return hex.slice(2, 66);
 }
-/** The last three bytes of an address select an alias of the same account. */
-const sameAccount = (a, b) => address(a).slice(0, 58) === address(b).slice(0, 58);
+const isBase = (value) => typeof value === 'string' && value.startsWith('0x');
+/** An address on Base or XDC. The wallet checks the capital letters, which protect against typing mistakes. */
+function baseAddress(value) {
+    requireThat(
+        typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0+$/.test(value),
+        'invalid_address'
+    );
+    return value.toLowerCase();
+}
+/** An address on Solana is a number of 32 bytes. It is always shorter than one on Concordium, and has one spelling. */
+const isSolana = (value) => typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+function solanaAddress(value) {
+    requireThat(isSolana(value), 'invalid_address');
+    let n = 0n;
+    for (const c of value) n = n * 58n + BigInt(alphabet.indexOf(c));
+    const zeros = value.match(/^1*/)[0].length;
+    requireThat(zeros + (n ? Math.ceil(n.toString(16).length / 2) : 0) === 32, 'invalid_address');
+    return value;
+}
+/** The last three bytes of a Concordium address select an alias of the same account. */
+function account(value) {
+    if (isBase(value)) return baseAddress(value);
+    return isSolana(value) ? solanaAddress(value) : address(value).slice(0, 58);
+}
+const sameAccount = (a, b) => account(a) === account(b);
 
 function checkRules(input, now) {
     requireThat(input && typeof input === 'object', 'invalid_policy');
@@ -42,19 +92,19 @@ function checkRules(input, now) {
             (Array.isArray(rules.recipients) && rules.recipients.length > 0 && rules.recipients.length <= 32),
         'invalid_recipients'
     );
-    rules.recipients?.forEach(address);
+    rules.recipients?.forEach(account);
     requireThat(rules.assets && typeof rules.assets === 'object' && !Array.isArray(rules.assets), 'invalid_policy');
     const names = Object.keys(rules.assets);
     requireThat(names.length > 0 && names.length <= 16, 'invalid_policy');
     for (const name of names) {
-        requireThat(/^[A-Za-z0-9.%-]{1,128}$/.test(name), 'unsupported_asset');
+        requireThat(isUsdc(name) || /^[A-Za-z0-9.%-]{1,128}$/.test(name), 'unsupported_asset');
         const caps = rules.assets[name];
         fields(caps, ['decimals', 'per', 'daily', 'total', 'count']);
         requireThat(
             Number.isInteger(caps.decimals) &&
                 caps.decimals >= 0 &&
                 caps.decimals <= 255 &&
-                (name !== 'CCD' || caps.decimals === 6),
+                ((name !== 'CCD' && !isUsdc(name)) || caps.decimals === 6),
             'invalid_decimals'
         );
         requireThat(
@@ -85,7 +135,7 @@ function book(state, asset, now) {
     return b;
 }
 function configure(state, input, now) {
-    const { agentId, ...required } = input;
+    const { agentId, base, sol, ...required } = input;
     fields(required, ['name', 'payer', 'network', 'client', 'rules']);
     if (agentId !== undefined) {
         // Public registry data that the wallet read from the chain. The agent may show it to a merchant.
@@ -97,7 +147,19 @@ function configure(state, input, now) {
     requireThat(typeof input.network === 'string' && Object.hasOwn(networks, input.network), 'unsupported_network');
     address(input.payer);
     const rules = checkRules(input.rules, now);
-    requireThat(!rules.recipients?.some((r) => sameAccount(r, input.payer)), 'invalid_recipients');
+    // The accounts that pay USDC. The wallet derives them from the recovery phrase of the owner.
+    if (base !== undefined) baseAddress(base);
+    if (sol !== undefined) solanaAddress(sol);
+    requireThat(
+        Object.keys(rules.assets).every(
+            (asset) => !isUsdc(asset) || (usdcAccount(input, asset) !== undefined && usdcNetwork(input.network, asset))
+        ),
+        'unsupported_asset'
+    );
+    requireThat(
+        !rules.recipients?.some((r) => [input.payer, base, sol].some((own) => own && sameAccount(r, own))),
+        'invalid_recipients'
+    );
     requireThat(!state.grant || ledgerKey(state.grant) === ledgerKey(input), 'revoke_first');
     // Token precision is part of the recorded spend. Never reinterpret an existing total.
     for (const [name, caps] of Object.entries(state.grant?.rules.assets || {}))
@@ -132,13 +194,13 @@ function assess(state, o, now, fee = 0n) {
         'over_limit'
     );
     const ccd = Object.hasOwn(grant.rules.assets, 'CCD') && grant.rules.assets.CCD;
-    requireThat(ccd || !fee || !grant.rules.automatic, 'over_limit');
+    requireThat(ccd || !fee || !grant.rules.automatic, 'network_fee_over_limit');
     if (!ccd || !fee) return;
     const total = fee + (o.asset === 'CCD' ? value : 0n);
     const used = book(state, 'CCD', now);
     requireThat(
         total + units(used.today) <= units(ccd.daily) && total + units(used.spent) <= units(ccd.total),
-        'over_limit'
+        'network_fee_over_limit'
     );
 }
 /** Forget old requests that were never approved, so an agent cannot fill the journal. What was paid stays. */
@@ -148,15 +210,101 @@ function tidy(state, now) {
     for (const o of Object.values(state.orders))
         if (over.includes(o.status) && !o.fee && o.created <= now - dayTime) delete state.orders[o.id];
 }
-function propose(state, args, now, perHour = Infinity) {
+/** The largest payment that fits now, with its network fee. */
+function largest(state, asset, now, fee) {
+    const { assets } = state.grant.rules;
+    const caps = assets[asset];
+    const b = book(state, asset, now);
+    if (b.count >= caps.count) return '0';
+    const ccd = Object.hasOwn(assets, 'CCD') && assets.CCD;
+    const used = ccd && book(state, 'CCD', now);
+    const room = ccd ? [units(ccd.daily) - units(used.today) - fee, units(ccd.total) - units(used.spent) - fee] : [];
+    if (room.some((n) => n < 0n) || (!ccd && fee && state.grant.rules.automatic)) return '0';
+    const most = [units(caps.per), units(caps.daily) - units(b.today), units(caps.total) - units(b.spent)];
+    if (asset === 'CCD') most.push(...room);
+    const least = most.reduce((a, n) => (n < a ? n : a));
+    return String(least > 0n ? least : 0n);
+}
+/** `fee` is what the wallet last reported for this asset. The exact fee counts when the payment is claimed. */
+function propose(state, args, now, perHour, fee) {
     fields(args, ['order', 'origin', 'payTo', 'asset', 'amount']);
+    requireThat(typeof args.asset === 'string' && !isUsdc(args.asset), 'unsupported_asset');
+    address(args.payTo);
+    return enter(state, args, now, perHour, undefined, fee);
+}
+/** Read the price of an x402 shop: the header in base64, or the JSON answer of shops that send no header. */
+function readPrice(text) {
+    requireThat(typeof text === 'string' && text.length <= 8192, 'invalid_offer');
+    const plain = text.trimStart().startsWith('{');
+    requireThat(plain || /^[A-Za-z0-9+/_-]+=*$/.test(text), 'invalid_offer');
+    let price;
+    try {
+        price = JSON.parse(plain ? text : Buffer.from(text, 'base64').toString('utf8'));
+    } catch {
+        throw new Error('invalid_offer');
+    }
+    requireThat([1, 2].includes(price?.x402Version) && Array.isArray(price.accepts), 'invalid_offer');
+    // Shops that speak both versions name the service only in the offers of version 1.
+    const url = price.accepts.find((a) => typeof a?.resource === 'string')?.resource;
+    const resource = price.resource ?? (url && { url });
+    requireThat(typeof resource?.url === 'string' && URL.canParse(resource.url), 'invalid_offer');
+    return { ...price, resource };
+}
+/** Whether an offer asks for an exact amount of Circle's USDC on one network, and for nothing else. */
+function isPayable(a, chain) {
+    if (a?.scheme !== 'exact' || a.network !== chain.id || typeof a.asset !== 'string') return false;
+    const extra = a.extra ?? {};
+    if (chain.mint)
+        // The service pays the network fee. This wallet pays one recipient, which has a USDC account already.
+        return (
+            a.asset === chain.mint &&
+            isSolana(extra.feePayer) &&
+            (extra.splits === undefined || (Array.isArray(extra.splits) && !extra.splits.length)) &&
+            !extra.ataCreationRequired &&
+            (extra.transactionVersions === undefined ||
+                (Array.isArray(extra.transactionVersions) && extra.transactionVersions.includes(0))) &&
+            (extra.memo === undefined ||
+                (typeof extra.memo === 'string' && extra.memo && Buffer.byteLength(extra.memo) <= 256))
+        );
+    return (
+        a.asset.toLowerCase() === chain.contract &&
+        extra.name === chain.name &&
+        extra.version === chain.version &&
+        [undefined, 'eip3009'].includes(extra.assetTransferMethod)
+    );
+}
+/** The first offer that this wallet can pay: an exact amount of Circle's USDC, for which the owner set a limit. */
+function usdcOffer(grant, text) {
+    const { accepts, resource, extensions } = readPrice(text);
+    const payable = Object.keys(grant.rules.assets).filter((asset) => usdcNetwork(grant.network, asset));
+    const assetOf = (a) => payable.find((asset) => isPayable(a, usdcNetwork(grant.network, asset)));
+    const accepted = accepts.find(assetOf);
+    requireThat(accepted, 'unsupported_offer');
+    requireThat(Number.isSafeInteger(accepted.maxTimeoutSeconds) && accepted.maxTimeoutSeconds > 0, 'invalid_offer');
+    return { asset: assetOf(accepted), offer: { resource, accepted, ...(extensions ? { extensions } : {}) } };
+}
+function proposeX402(state, args, now, perHour) {
+    fields(args, ['order', 'payment_required']);
+    requireThat(state.grant && !state.grant.paused, 'inactive');
+    requireThat(Object.keys(state.grant.rules.assets).some(isUsdc), 'unsupported_asset');
+    const { asset, offer } = usdcOffer(state.grant, args.payment_required);
+    const { payTo, amount, extra } = offer.accepted;
+    if (asset === 'sol:USDC') {
+        solanaAddress(payTo);
+        requireThat(solanaAddress(extra.feePayer) !== state.grant.sol, 'invalid_address');
+    } else baseAddress(payTo);
+    const { origin } = new URL(offer.resource.url);
+    return enter(state, { order: args.order, origin, payTo, asset, amount }, now, perHour, offer);
+}
+/** Write a checked request into the journal. */
+function enter(state, args, now, perHour = Infinity, offer = undefined, fee = 0n) {
     requireThat(typeof args.order === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(args.order), 'invalid_order');
     merchantOrigin(args.origin);
-    requireThat(typeof args.asset === 'string', 'unsupported_asset');
     requireThat(units(args.amount) > 0n, 'invalid_units');
     const { grant } = state;
     requireThat(grant && !grant.paused, 'inactive');
-    requireThat(!sameAccount(args.payTo, grant.payer), 'invalid_address');
+    const payer = offer ? usdcAccount(grant, args.asset) : grant.payer;
+    requireThat(!sameAccount(args.payTo, payer), 'invalid_address');
     const existing = Object.values(state.orders).find((x) => x.order === args.order && isOwn(state, x));
     if (existing) {
         requireThat(
@@ -175,12 +323,13 @@ function propose(state, args, now, perHour = Infinity) {
         epoch: state.epoch,
         ledger: ledgerKey(grant),
         network: grant.network,
-        payer: grant.payer,
+        payer,
+        ...(offer ? { offer } : {}),
         created: now,
         expires: now + reviewTime,
         status: 'pending',
     };
-    assess(state, o, now);
+    assess(state, o, now, fee);
     requireThat(
         !Object.values(state.orders).some((x) => isOwn(state, x) && ['pending', 'approved'].includes(x.status)),
         'review_pending'
@@ -214,4 +363,21 @@ function refund(state, o, now, reason) {
     o.status = 'failed';
     o.reason = reason;
 }
-module.exports = { networks, address, sameAccount, empty, stop, isOwn, book, configure, propose, claim, refund };
+module.exports = {
+    networks,
+    isUsdc,
+    usdcNetwork,
+    usdcAccount,
+    address,
+    sameAccount,
+    empty,
+    stop,
+    isOwn,
+    book,
+    configure,
+    largest,
+    propose,
+    proposeX402,
+    claim,
+    refund,
+};

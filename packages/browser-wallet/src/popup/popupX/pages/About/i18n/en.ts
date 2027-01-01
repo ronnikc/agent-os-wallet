@@ -8,6 +8,7 @@ const t = {
     support: 'Support',
     supportDescription: 'If you encountered a problem, or need help with something, report it here: ',
     supportLink: 'Agent OS Protocol on GitHub',
+    supportEmail: ' or write to ',
     version: 'Version {{ version }}',
 };
 

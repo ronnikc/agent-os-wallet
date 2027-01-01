@@ -103,6 +103,13 @@ export const relativeRoutes = {
         receive: {
             path: 'receive',
         },
+        /** USDC on one network, chosen by the first part of its asset name. */
+        usdc: {
+            path: 'usdc/:chain',
+            config: {
+                navBackSteps: 2,
+            },
+        },
         onramp: {
             path: 'onramp',
         },
@@ -249,6 +256,7 @@ export const relativeRoutes = {
             details: {
                 path: ':sci/:holderId',
                 config: {
+                    navBackSteps: 2,
                     backTitle: i18n.t('x:web3Id.credentials.title'),
                 },
             },

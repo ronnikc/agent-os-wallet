@@ -3,21 +3,22 @@ import { InternalMessageType, WalletMessage } from '@messaging';
 /** The owner can change it. The relay is open source, so anyone can run one. */
 export const defaultRelay = 'https://relay.agent-os-protocol.com';
 
-type CompanionMessage = { op: string; args: Record<string, unknown>; auth?: string };
+type CompanionMessage = { op: string; args: Record<string, unknown>; auth?: string; agent?: string };
 export type RelayRequest =
     | { action: 'status' | 'cancel' }
     | { action: 'pair'; url: string; code: string }
-    | { action: 'connect'; expires: number }
+    | { action: 'connect'; agent: string; expires: number }
     | { action: 'call'; message: CompanionMessage };
 /** The relay reports the host that the agent app returns to. It checked that itself, so it is only as good as the relay. */
 export type RelayApp = { url: string; host: string };
 /** Raise it when the window and the background no longer work with those of an earlier version. */
-export const relayVersion = 3;
+export const relayVersion = 4;
 export type RelayStatus = {
     version?: number;
     /** The owner typed the code of this app and has not decided yet. */
     asking?: RelayApp;
-    connected?: RelayApp & { online: boolean; ended: boolean };
+    /** The connected agents, by their ID. */
+    connected?: Record<string, RelayApp & { online: boolean; ended: boolean }>;
 };
 
 export const relayRequest = (payload: RelayRequest) =>

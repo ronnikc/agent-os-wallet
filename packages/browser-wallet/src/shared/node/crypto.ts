@@ -1,13 +1,14 @@
 // The few functions of node:crypto that the payment policy of the agent wallet uses, for the browser.
 import { Buffer } from 'buffer/';
-import { sha256 } from '@noble/hashes/sha256';
+// eslint-disable-next-line import/extensions
+import { sha256 } from '@noble/hashes/sha2.js';
 
 export const createHash = (algorithm: string) => {
     if (algorithm !== 'sha256') throw new Error('Unsupported');
     const hash = sha256.create();
     const chain = {
         update: (data: string | Uint8Array) => {
-            hash.update(data);
+            hash.update(typeof data === 'string' ? new TextEncoder().encode(data) : data);
             return chain;
         },
         digest: () => Buffer.from(hash.digest()),

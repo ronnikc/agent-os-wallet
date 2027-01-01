@@ -27,6 +27,13 @@ An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows pub
 2.  **Mint the Agent ID.** The registry stores the address and the SHA-256 of the card, so a changed card can be noticed by everyone.
 3.  **Let the account pay for this agent.** The paying account signs a message for the registry and the owner account sends it. This step is left out if both are the same account.
 
+**Link this account** appears once each for Base, XDC and Solana below a finished Agent ID, on Concordium Testnet for now. It records in public that the agent's account on that network belongs to the owner account. Nothing is linked before the owner confirms it.
+
+1.  **Register the account.** Its key signs a readable text, and the owner account stores it in the key registry (CIS-8, `<12801,0>` on Testnet and `<10081,0>` on Mainnet).
+2.  **Add it to the Agent ID.** The Agent ID refers to that key. One account can belong to one Agent ID. An Agent ID can refer to one key, so an account on a second network needs only step 1.
+
+A shop recovers the public key from the signed payment and asks the registry for its owner (`ownerOfKey`) or for the agent (`agentByExternalReference`). The registry is searched by public key, not by address. **End this link** removes both entries again. The history stays public.
+
 **Create another Agent ID** starts the same steps for the next agent. **I already have an Agent ID** uses one that was made in another app, if one of your accounts owns it.
 
 -   On Mainnet the sponsor service of Concordium pays both transactions. The wallet checks its answer against the request, byte by byte. If the service does not answer, nothing is sent. The wallet never switches to a paid transaction.
@@ -56,7 +63,7 @@ By default every payment needs a click. Under **Change limits** or **Edit limits
 -   The network fee counts towards the daily and lifetime CCD limits in both modes. It is about 7.4 CCD for a CCD transfer, so allow for it.
 -   The wallet window can be closed. The background of the extension keeps the key of the agent account in memory, and nothing else. The badge **AUTO** on the wallet icon shows that it is on.
 -   A pause, a revoked or edited permission, a network change, the end date or a browser restart stops it. Turning it on again needs the passcode. Until then requests wait for a click.
--   A request that does not fit is declined with a reason: `over_limit`, `insufficient_funds` or `unknown_recipient`.
+-   A request that does not fit is declined with a reason: `over_limit`, `network_fee_over_limit` (the amount fits, but not with the fee), `insufficient_funds` or `unknown_recipient`.
 -   The wallet keeps its own record of automatic payments and enforces the limits itself. A changed companion or journal cannot raise them.
 -   Payments go out one at a time. The next one normally waits until the previous one is final.
 
@@ -77,11 +84,13 @@ The relay is open source, and **Use another relay** takes any address. The defau
 | Command                             | Purpose                                                                                    |
 | ----------------------------------- | ------------------------------------------------------------------------------------------ |
 | `setup --agent NAME --extension ID` | Install in `~/.agent-os-wallet`, register with the installed browsers, add the MCP server  |
-| `wait`                              | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again |
-| `call TOOL JSON`                    | Use a tool without MCP, for example until the agent has been restarted                     |
+| `wait NAME`                         | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again |
+| `call NAME TOOL JSON`               | Use a tool without MCP, for example until the agent has been restarted                     |
 | `mcp`                               | MCP server over stdio. The agent starts it                                                 |
 
 `NAME` is `claude-desktop`, `claude-code`, `chatgpt`, `codex`, `antigravity`, `cursor` or `other`. `other` prints the MCP settings instead of writing them. Existing settings are kept and the original file is copied to `*.before-agent-os-wallet` first. The service starts by itself when the agent or the wallet needs it and keeps running in the background.
+
+Each `NAME` is an agent with its own limits, history and credential in the same file. Without a name, `mcp` is the agent that was connected before version 0.6.0, or the only one. The names are no security boundary: every program of the same user can use each of them, within its limits.
 
 Start on Testnet. On Mainnet, make the first payment a small one to an account you control.
 
@@ -89,7 +98,7 @@ Start on Testnet. On Mainnet, make the first payment a small one to an account y
 
 | Tool              | Purpose                                                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `get_budget`      | Network, Agent ID, assets, decimals and remaining limits                                                                  |
+| `get_budget`      | Network, Agent ID, assets, decimals, remaining limits, network fee and the largest payment that fits with it              |
 | `propose_payment` | Ask for a payment: `order`, `origin`, `payTo`, `asset` and `amount` in atomic units. 1 CCD is `"1000000"`                 |
 | `payment_status`  | `pending`, `approved`, `submitted`, `finalized`, `failed`, `declined`, `cancelled` or `expired`. Only `finalized` is paid |
 | `cancel_proposal` | Withdraw a proposal that was not approved yet                                                                             |

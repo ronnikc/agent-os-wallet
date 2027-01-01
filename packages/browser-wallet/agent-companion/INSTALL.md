@@ -25,7 +25,7 @@ On Mainnet the sponsor service of Concordium pays for both transactions. On Test
 
 ## Connect your agent
 
-1. Select **Connect your agent** and then **Copy instructions**.
+1. Select **On this computer** and then **Copy instructions**.
 2. Paste them into the AI agent on this computer. It does the rest. It may ask before it runs a command.
 3. Open the wallet again and select **Approve connection**.
 
@@ -39,10 +39,18 @@ Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay 
 
 1. In the settings of your agent app, add a custom connector with the address `https://relay.agent-os-protocol.com/mcp`.
 2. Connect it. A page opens and shows a code.
-3. In the wallet, select the robot icon and **My agent is in a browser tab or on a phone**. Type the code within five minutes. Never type a code that someone sent you.
+3. In the wallet, select the robot icon and **In a browser tab or on a phone**. Type the code within five minutes. Never type a code that someone sent you.
 4. Set the limits, enter the accounts the agent may pay and select **Approve connection**.
 
 You approve each payment in the wallet, or you let the wallet pay automatically within your limits, to accounts that you name or to any account. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot change a limit. If someone took over the relay, they could change a request or invent one. So check the recipient before you pay. With automatic payments, it could take up to your limits. If you named accounts, the wallet pays only those. Agent OS Protocol runs it.
+
+## More than one agent
+
+Open the robot icon and select **Add another agent**. Create one more account for it first, because each agent pays from its own account. Up to eight agents can be connected, on this computer and on the web.
+
+Each agent has its own limits, history and Agent ID. The robot icon then opens the list of your agents and shows which one waits for you. Pausing or revoking one leaves the others alone. Two chats in the same app count as one agent and share its limits.
+
+The names keep the agents on this computer apart. They are not a lock: a program on your computer that uses the name of another agent can ask for payments within the limits of that one.
 
 ## Let it pay by itself
 
@@ -52,7 +60,7 @@ The wallet then pays every request that fits, also when its window is closed. Th
 
 ## Update
 
-Chrome does not update an unpacked extension. Replace the contents of the same folder and select the reload arrow on the extension card. A restart of Chrome is not enough. If your agent runs on this computer, copy and paste the instructions again. Your accounts stay.
+Chrome does not update an unpacked extension. Replace the contents of the same folder and select the reload arrow on the extension card. A restart of Chrome is not enough. If an agent runs on this computer, open that agent in the wallet, select **Setup instructions** and paste them into the agent again. Your accounts, agents and limits stay.
 
 ## Stop and remove
 

@@ -5,6 +5,7 @@ import { Cbor, TokenAmount, TokenId } from '@concordium/web-sdk/plt';
 import { generateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { mainnet, testnet } from '@shared/constants/networkConfiguration';
+import vectors from './solanaVectors.json';
 
 const payer = '4inf4g36xDEQmjxDbbkqeHD2HNg9v7dohXUDH5S9en4Th53kxm';
 const owner = AccountAddress.fromBuffer(new Uint8Array(32).fill(3).buffer).address;
@@ -23,6 +24,58 @@ const node = {
     missing: false,
     down: false,
     result: 'transfer' as 'transfer' | 'failed' | 'open' | 'lost',
+};
+/** Base Sepolia and XDC Apothem. Everything but the two USDC contracts is a wrong address here. */
+const usdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const usdcOnXdc = '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4';
+const servers: Record<string, string> = {
+    'https://sepolia.base.org': usdc,
+    'https://rpc.apothem.network': usdcOnXdc,
+};
+const merchant = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
+/** `only` is the one contract and payer where a payment was collected. */
+const base = { balance: BigInt(0), used: new Set<string>(), only: '', final: 0, down: false };
+const answerBase = (contract: string, method: string, params: { to: string; data: string }[] & string[]) => {
+    const hex = (n: bigint | number) => `0x${n.toString(16)}`;
+    if (method === 'eth_getBalance') return hex(0);
+    if (method === 'eth_getBlockByNumber')
+        return {
+            number: '0x10',
+            hash: `0x${'ef'.repeat(32)}`,
+            timestamp: hex(params[0] === 'finalized' ? base.final : 1),
+        };
+    const [{ to, data }] = params;
+    if (method !== 'eth_call' || to !== contract) throw new Error(`unexpected ${method}`);
+    if (data.startsWith('0x70a08231')) return hex(base.balance);
+    const here = !base.only || base.only === `${to}:${data.slice(34, 74)}`;
+    return hex(here && base.used.has(data.slice(-64)) ? 1 : 0);
+};
+/** Solana Devnet, where only the holders have an account for USDC. */
+const solanaChain = { holders: [] as string[], collected: '' };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const answerSolana = (wire: typeof import('@shared/solana/wire'), method: string, [list]: any[]) => {
+    const tokens = solanaChain.holders.map((h) => wire.tokenAccountOf(h, vectors.mint));
+    const read = (address: string) => {
+        const i = tokens.indexOf(address);
+        if (i < 0) return null;
+        const data = Buffer.alloc(165);
+        data.set(wire.fromBase58(vectors.mint), 0);
+        data.set(wire.fromBase58(solanaChain.holders[i]), 32);
+        data.writeUInt32LE(50000000, 64);
+        data[108] = 1;
+        return { owner: wire.tokenProgram, lamports: 1, data: [data.toString('base64'), 'base64'] };
+    };
+    const found = { signature: 'x', slot: 7, err: null, blockTime: Date.now() / 1000 };
+    const answers: Record<string, () => unknown> = {
+        getMultipleAccounts: () => ({ value: list.map(read) }),
+        getLatestBlockhash: () => ({ value: { blockhash: vectors.blockhash, lastValidBlockHeight: 9 } }),
+        getEpochInfo: () => ({ absoluteSlot: 7, blockHeight: 7 }),
+        getSignaturesForAddress: () => (solanaChain.collected ? [found] : []),
+        getTransaction: () => ({ transaction: [solanaChain.collected, 'base64'] }),
+        getBlock: () => ({ blockhash: vectors.blockhash }),
+        getBlockTime: () => 1,
+    };
+    return answers[method]();
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mocked = (value: unknown) => value as any;
@@ -89,15 +142,15 @@ jest.mock('@concordium/web-sdk', () => {
 /** The real companion, in this process, with its journal in memory. */
 function companion() {
     // eslint-disable-next-line global-require, @typescript-eslint/no-var-requires
-    const { service } = require('../agent-companion/live-service.cjs');
-    const disk = { text: 'null' };
+    const { seats } = require('../agent-companion/live-seats.cjs');
+    const disk = new Map<string, string>();
     const open = () =>
-        service({
+        seats({
+            labels: { codex: 'Codex' },
             client: 'did:key:z',
-            load: () => JSON.parse(disk.text),
-            save: (s: unknown) => {
-                disk.text = JSON.stringify(s);
-            },
+            names: () => Array.from(disk.keys()).filter((name) => name !== 'main'),
+            load: (name: string) => JSON.parse(disk.get(name) ?? 'null'),
+            save: (s: unknown, name: string) => disk.set(name, JSON.stringify(s)),
         });
     let app = open();
     return {
@@ -109,9 +162,9 @@ function companion() {
             ),
         /** Another program rewrites the journal and restarts the companion. */
         rewrite(edit: (journal: Record<string, unknown>) => void) {
-            const journal = JSON.parse(disk.text);
+            const journal = JSON.parse(disk.get('main') as string);
             edit(journal);
-            disk.text = JSON.stringify(journal);
+            disk.set('main', JSON.stringify(journal));
             app = open();
         },
     };
@@ -128,6 +181,7 @@ describe('automatic agent payments', () => {
     let ask: (request: unknown) => Promise<{ active: boolean; ended?: string; error?: string }>;
     let key: string;
     let encrypted: unknown;
+    let seed: string;
     let epoch: number;
 
     beforeAll(async () => {
@@ -135,10 +189,11 @@ describe('automatic agent payments', () => {
         const { encrypt } = await import('@shared/utils/crypto');
         const phrase = generateMnemonic(wordlist, 256);
         encrypted = await encrypt(phrase, passcode);
-        const seed = Buffer.from(mnemonicToSeedSync(phrase)).toString('hex');
+        seed = Buffer.from(mnemonicToSeedSync(phrase)).toString('hex');
         key = ConcordiumHdWallet.fromHex(seed, 'Testnet').getAccountSigningKey(0, 0, 1).toString('hex');
     });
-    const agent = async (op: string, args: unknown = {}) => app.dispatch({ role: 'agent', op, args });
+    const agent = async (op: string, args: unknown = {}, name = 'main') =>
+        app.dispatch({ role: 'agent', agent: name, op, args });
     const buy = async (order: string, amount = '2000000', asset = 'CCD', payTo = shop) => {
         const { result, error } = await agent('propose_payment', {
             order,
@@ -169,7 +224,7 @@ describe('automatic agent payments', () => {
         );
     const ends = () =>
         until(
-            () => ask({ action: 'status' }),
+            () => ask({ action: 'status', agent: 'local:main' }),
             (s) => !s.active
         );
     const grant = (rules = {}) => ({
@@ -180,7 +235,7 @@ describe('automatic agent payments', () => {
         rules: { assets: { CCD: caps }, recipients: [shop], expires: Date.now() + day, automatic: true, ...rules },
     });
     async function allow(rules = {}) {
-        ({ epoch } = await live.callCompanion('configure', { epoch, profile: grant(rules) }));
+        ({ epoch } = await live.callCompanion('local:main', 'configure', { epoch, profile: grant(rules) }));
     }
 
     beforeEach(async () => {
@@ -201,6 +256,8 @@ describe('automatic agent payments', () => {
             networkConfiguration: testnet,
             identities: { [testnet.genesisHash]: [{ index: 0, providerIndex: 0, status: 'confirmed' }] },
             credentials: { [testnet.genesisHash]: [credential(owner, 0), credential(payer, 1)] },
+            // The agent of an earlier version keeps its second USDC account.
+            usdcFirstAgentV1: payer,
         };
         const area = {
             // Chrome stores copies.
@@ -257,14 +314,27 @@ describe('automatic agent payments', () => {
             new Promise((resolve) => {
                 handler(mocked({ payload }), mocked({}), resolve);
             });
-        ({ epoch } = await live.callCompanion('pair'));
+        Object.assign(base, { balance: BigInt(50000000), used: new Set(), only: '', final: 0, down: false });
+        globalThis.fetch = jest.fn(async (url, init) => {
+            if (url === 'https://api.devnet.solana.com') {
+                const { method, params } = JSON.parse(String(init?.body));
+                const result = answerSolana(await import('@shared/solana/wire'), method, params);
+                return { json: async () => ({ result }) } as Response;
+            }
+            const contract = servers[String(url)];
+            if (base.down || !contract) throw new Error('offline');
+            const { method, params } = JSON.parse(String(init?.body));
+            return { json: async () => ({ result: answerBase(contract, method, params) }) } as Response;
+        });
+        ({ epoch } = await live.callCompanion('local:main', 'pair'));
         await allow();
     });
     afterEach(async () => {
-        await ask({ action: 'stop' });
+        await ask({ action: 'stop', agent: 'local:main' });
         mocked(global).chrome = chrome;
     });
-    const turnOn = async () => expect(await ask({ action: 'start', passcode })).toMatchObject({ active: true });
+    const turnOn = async () =>
+        expect(await ask({ action: 'start', agent: 'local:main', passcode })).toMatchObject({ active: true });
 
     test('pays within the limits without a click, and only after the owner turned it on', async () => {
         const id = await buy('one');
@@ -273,7 +343,7 @@ describe('automatic agent payments', () => {
             active: false,
             error: 'Incorrect passcode.',
         });
-        expect((await ask({ action: 'start', passcode: 'wrong' })).active).toBe(false);
+        expect((await ask({ action: 'start', agent: 'local:main', passcode: 'wrong' })).active).toBe(false);
         await turnOn();
         expect(badge).toBe('AUTO');
         const paid = await settled(id);
@@ -289,6 +359,80 @@ describe('automatic agent payments', () => {
         expect(JSON.stringify(store)).not.toContain(key);
     });
 
+    test('two agents pay at once, each from its own account, within its own limits', async () => {
+        const codex = 'local:codex';
+        await agent('connect', { app: 'Codex' }, 'codex');
+        expect(await live.findRequests()).toEqual([{ id: codex, requested: 'Codex', connected: false }]);
+        const second = { ...grant({ recipients: [payer] }), name: 'Codex', payer: owner };
+        const pairing = await live.callCompanion(codex, 'pair');
+        const configure = (profile: object) =>
+            live.callCompanion(codex, 'configure', { epoch: pairing.epoch, profile });
+        // One account pays for one agent, also if the address is written in another way.
+        const { address } = AccountAddress.getAlias(AccountAddress.fromBase58(payer), 7);
+        await expect(configure({ ...second, payer })).rejects.toThrow('Claude already pays from this account');
+        await expect(configure({ ...second, payer: address })).rejects.toThrow('already pays from this account');
+        await configure(second);
+        expect((await live.loadAgents()).map(({ id }) => id)).toEqual(['local:main', codex]);
+
+        await turnOn();
+        expect(await ask({ action: 'status', agent: codex })).toMatchObject({ active: false });
+        expect(await ask({ action: 'start', agent: codex, passcode })).toMatchObject({ active: true });
+        const order = { order: 'one', origin: 'https://shop.example', payTo: payer, asset: 'CCD', amount: '3000000' };
+        const [first, { result }] = await Promise.all([buy('one'), agent('propose_payment', order, 'codex')]);
+        expect((await settled(first)).status).toBe('finalized');
+        const other = async () => (await agent('payment_status', { id: result.id }, 'codex')).result;
+        expect((await until(other, (o) => o.status === 'finalized')).status).toBe('finalized');
+        expect(
+            mocked(node.sent)
+                .map(({ to, amount }: { to: string; amount: bigint }) => [to, amount])
+                .sort()
+        ).toEqual(
+            [
+                [shop, BigInt(2000000)],
+                [payer, BigInt(3000000)],
+            ].sort()
+        );
+        const books = mocked(store.agentWalletAutomaticV1);
+        expect(books[`${testnet.genesisHash}:${payer}`]).toMatchObject([{ amount: '2000000' }]);
+        expect(books[`${testnet.genesisHash}:${owner}`]).toMatchObject([{ amount: '3000000' }]);
+
+        // Pausing one leaves the other one running.
+        await live.callCompanion(codex, 'lock');
+        await until(
+            () => ask({ action: 'status', agent: codex }),
+            (s) => !s.active
+        );
+        expect(badge).toBe('AUTO');
+        expect((await settled(await buy('two'))).status).toBe('finalized');
+        await live.callCompanion('local:main', 'lock');
+        await ends();
+        expect(badge).toBe('');
+        await live.callCompanion(codex, 'revoke', { epoch: (await live.callCompanion(codex, 'status')).epoch });
+        expect((await live.loadAgents()).map(({ id }) => id)).toEqual(['local:main']);
+    });
+
+    test('the agent of an earlier version stays connected, with its limits and its USDC accounts', async () => {
+        const [{ id, ...old }] = mocked(store.agentWalletAgentsV1);
+        delete store.agentWalletAgentsV1;
+        delete store.usdcFirstAgentV1;
+        store.agentWalletConnectionV1 = { ...old, relay: false };
+        const [one, two] = await Promise.all([live.loadAgents(), live.loadAgents()]);
+        expect([one, two]).toEqual([[{ ...old, id }], [{ ...old, id }]]);
+        expect(store.agentWalletConnectionV1).toBeUndefined();
+        expect((await live.callCompanion('local:main', 'status')).grant?.name).toBe('Claude');
+        const { agentIndex } = await import('@shared/usdc');
+        expect(await agentIndex(payer)).toBe(1);
+        // Every other agent gets a number that follows from its account, never the one of the owner.
+        const index = await agentIndex(owner);
+        expect(index).toBe(await agentIndex(owner));
+        expect(index).toBeGreaterThan(1000000);
+        expect(index).toBeLessThan(2 ** 31);
+        expect(await agentIndex(shop)).not.toBe(index);
+        // The same for an agent behind a relay.
+        store.agentWalletConnectionV1 = { ...old, relay: true };
+        expect((await live.loadAgents()).map((a) => a.id)).toEqual(['relay:main']);
+    });
+
     test('pays any account if the owner allowed that, and still only within the limits', async () => {
         await allow({ recipients: null });
         await turnOn();
@@ -296,7 +440,9 @@ describe('automatic agent payments', () => {
         expect(node.sent).toMatchObject([{ to: owner, amount: BigInt(2000000) }]);
         await expect(buy('two', '3000001', 'CCD', owner)).rejects.toThrow();
         node.fee = BigInt(7000000);
-        expect(await settled(await buy('three', '2000000', 'CCD', owner))).toMatchObject({ reason: 'over_limit' });
+        expect(await settled(await buy('three', '2000000', 'CCD', owner))).toMatchObject({
+            reason: 'network_fee_over_limit',
+        });
         expect(node.sent).toHaveLength(1);
     });
 
@@ -304,10 +450,13 @@ describe('automatic agent payments', () => {
         node.fee = BigInt(3000000);
         await turnOn();
         expect((await settled(await buy('one'))).status).toBe('finalized');
-        const refused = await settled(await buy('two', '3000000').catch(() => buy('two', '2500000')));
-        expect(refused).toMatchObject({ status: 'declined', reason: 'over_limit' });
+        // The fee rises after the wallet reported it. The exact one counts.
+        node.fee = BigInt(3500000);
+        const refused = await settled(await buy('two', '1000000'));
+        expect(refused).toMatchObject({ status: 'declined', reason: 'network_fee_over_limit' });
         expect(node.sent).toHaveLength(1);
         // It continues with a payment that fits.
+        node.fee = BigInt(3000000);
         expect((await settled(await buy('three', '1000000'))).status).toBe('finalized');
     });
 
@@ -327,11 +476,35 @@ describe('automatic agent payments', () => {
         await expect(buy('two', '400', 'EURX')).rejects.toThrow('over_limit');
         // Two fees fit in the 9 CCD of today, a third does not.
         expect((await settled(await buy('three', '100', 'EURX'))).status).toBe('finalized');
-        expect(await settled(await buy('four', '100', 'EURX'))).toMatchObject({
-            status: 'declined',
-            reason: 'over_limit',
-        });
+        await expect(buy('four', '100', 'EURX')).rejects.toThrow('network_fee_over_limit');
         expect(node.sent).toHaveLength(2);
+    });
+
+    test('tells the agent the network fee and the largest payment that fits with it', async () => {
+        node.fee = BigInt(7000000);
+        await turnOn();
+        const read = async () => (await agent('get_budget')).result.assets[0];
+        const budget = await until(read, (b) => Boolean(b.networkFee));
+        expect(budget).toMatchObject({ leftToday: '9000000', networkFee: '7000000', largestPaymentNow: '2000000' });
+        await expect(buy('one', '2000001')).rejects.toThrow('network_fee_over_limit');
+        expect((await settled(await buy('one', '2000000'))).status).toBe('finalized');
+        expect(await read()).toMatchObject({ leftToday: '0', largestPaymentNow: '0' });
+    });
+
+    test('still pays and refuses with a companion from before the fee was reported', async () => {
+        const { dispatch } = app;
+        app.dispatch = async (request) => {
+            const { op, args } = mocked(request);
+            if (op === 'fees') return { error: 'stale_review' };
+            if (args?.reason === 'network_fee_over_limit') return { error: 'invalid_reason' };
+            return dispatch(request);
+        };
+        await turnOn();
+        expect((await settled(await buy('one'))).status).toBe('finalized');
+        node.fee = BigInt(7000000);
+        expect(await settled(await buy('two'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
+        expect(await ask({ action: 'status', agent: 'local:main' })).toMatchObject({ active: true });
+        expect(node.sent).toHaveLength(1);
     });
 
     test('a rewritten companion journal cannot raise what the wallet spends', async () => {
@@ -358,7 +531,7 @@ describe('automatic agent payments', () => {
             (n) => n === 1
         );
         const spent = () => mocked(store.agentWalletAutomaticV1)[`${testnet.genesisHash}:${payer}`][0];
-        await ask({ action: 'stop' });
+        await ask({ action: 'stop', agent: 'local:main' });
         const change = (order: Record<string, unknown>) =>
             app.rewrite((journal) => {
                 Object.assign(mocked(journal.orders)[id], order);
@@ -367,12 +540,12 @@ describe('automatic agent payments', () => {
             });
         change({ status: 'submitted', hash: 'ab'.repeat(32) });
         node.result = 'failed';
-        const { orders } = await live.callCompanion('status');
+        const { orders } = await live.callCompanion('local:main', 'status');
         const { ConcordiumGRPCWebClient } = await import('@concordium/web-sdk');
-        await live.settle(new ConcordiumGRPCWebClient('', 0), orders[0]);
+        await live.settle('local:main', new ConcordiumGRPCWebClient('', 0), orders[0]);
         expect(spent()).toMatchObject({ amount: '2000000', fee: '1000000' });
         change({ status: 'approved', hash: undefined, expiry: undefined });
-        await live.release((await live.callCompanion('status')).orders[0]);
+        await live.release('local:main', (await live.callCompanion('local:main', 'status')).orders[0]);
         expect(spent()).toMatchObject({ amount: '2000000', fee: '1000000' });
     });
 
@@ -395,25 +568,25 @@ describe('automatic agent payments', () => {
 
     test('pause, a new network, the end date and a manual grant end the session', async () => {
         await turnOn();
-        await live.callCompanion('lock');
+        await live.callCompanion('local:main', 'lock');
         expect((await ends()).ended).toContain('changed');
-        expect((await ask({ action: 'start', passcode })).error).toContain('not allowed');
-        ({ epoch } = await live.callCompanion('status'));
+        expect((await ask({ action: 'start', agent: 'local:main', passcode })).error).toContain('not allowed');
+        ({ epoch } = await live.callCompanion('local:main', 'status'));
         await allow({ expires: Date.now() + 300 });
         await turnOn();
         expect((await ends()).ended).toContain('ended');
-        ({ epoch } = await live.callCompanion('status'));
+        ({ epoch } = await live.callCompanion('local:main', 'status'));
         await allow();
         await turnOn();
         store.networkConfiguration = mainnet;
         expect((await ends()).ended).toContain('another network');
-        expect((await ask({ action: 'start', passcode })).error).toContain('another network');
+        expect((await ask({ action: 'start', agent: 'local:main', passcode })).error).toContain('another network');
         store.networkConfiguration = testnet;
         await allow({ automatic: false });
-        expect((await ask({ action: 'start', passcode })).error).toContain('not allowed');
+        expect((await ask({ action: 'start', agent: 'local:main', passcode })).error).toContain('not allowed');
         await allow();
         mocked(store.credentials)[testnet.genesisHash].shift();
-        expect((await ask({ action: 'start', passcode })).error).toContain('separate account');
+        expect((await ask({ action: 'start', agent: 'local:main', passcode })).error).toContain('separate account');
     });
 
     test('a stop between the reservation and the signature sends nothing', async () => {
@@ -421,7 +594,7 @@ describe('automatic agent payments', () => {
         const { dispatch } = app;
         app.dispatch = async (request) => {
             const reply = await dispatch(request);
-            if (mocked(request).op === 'claim') await ask({ action: 'stop' });
+            if (mocked(request).op === 'claim') await ask({ action: 'stop', agent: 'local:main' });
             return reply;
         };
         const id = await buy('one');
@@ -491,5 +664,271 @@ describe('automatic agent payments', () => {
         ).toBe('');
         expect((await settled(await buy('closed'))).status).toBe('finalized');
         clock.mockRestore();
+    });
+
+    describe('in USDC', () => {
+        const dollars = { decimals: 6, per: '1000000', daily: '2500000', total: '9000000', count: 9 };
+        const offer = {
+            scheme: 'exact',
+            network: 'eip155:84532',
+            asset: usdc,
+            amount: '1000000',
+            payTo: merchant,
+            maxTimeoutSeconds: 300,
+            extra: { name: 'USDC', version: '2' },
+        };
+        let evm: typeof import('@shared/evm/signing');
+        let account: import('@shared/evm/signing').EvmAccount;
+        const allowUsdc = async (rules = {}, from = account.address) => {
+            const profile = { ...grant({ assets: { 'base:USDC': dollars }, recipients: null, ...rules }), base: from };
+            ({ epoch } = await live.callCompanion('local:main', 'configure', { epoch, profile }));
+        };
+        const order = async (name: string, change = {}) => {
+            const price = {
+                x402Version: 2,
+                resource: { url: 'https://api.example/a' },
+                accepts: [{ ...offer, ...change }],
+            };
+            const { result, error } = await agent('pay_x402', {
+                order: name,
+                payment_required: Buffer.from(JSON.stringify(price)).toString('base64'),
+            });
+            if (error) throw new Error(error);
+            return result.id as string;
+        };
+        const answered = (id: string) =>
+            until(
+                () => status(id),
+                (o) => !['pending', 'approved'].includes(o.status)
+            );
+        const open = (header: string) => JSON.parse(Buffer.from(header, 'base64').toString());
+        const nonceOf = (header: string) => open(header).payload.authorization.nonce.slice(2);
+        beforeEach(async () => {
+            evm = await import('@shared/evm/signing');
+            account = evm.deriveEvmAccount(seed, 1);
+            await allowUsdc();
+        });
+
+        test('the agent gets a signed payment for exactly the price, and it is paid once the shop collected it', async () => {
+            await turnOn();
+            const id = await order('one');
+            const signed = await answered(id);
+            expect(signed.status).toBe('submitted');
+            const payment = open(signed.payment_signature);
+            const { authorization, signature } = payment.payload;
+            expect(payment).toMatchObject({
+                x402Version: 2,
+                accepted: offer,
+                resource: { url: 'https://api.example/a' },
+            });
+            expect(authorization).toMatchObject({ from: account.address, to: merchant, value: '1000000' });
+            const lasts = Number(authorization.validBefore) - Date.now() / 1000;
+            expect(lasts).toBeGreaterThan(280);
+            expect(lasts).toBeLessThanOrEqual(300);
+            // The signature is the one of the agent account for this text.
+            const domain = { name: 'USDC', version: '2', chainId: 84532, contract: usdc };
+            expect(signature).toBe(evm.signAuthorization(domain, authorization, account.privateKey));
+            // Not paid until the contract says so.
+            expect((await status(id)).status).toBe('submitted');
+            base.used.add(nonceOf(signed.payment_signature));
+            expect((await settled(id)).status).toBe('finalized');
+            expect(node.sent).toHaveLength(0);
+            // No key is in any storage, and none goes to the agent.
+            const secret = evm.toHex(account.privateKey).slice(2);
+            expect(JSON.stringify(store) + JSON.stringify(signed)).not.toContain(secret);
+        });
+
+        test('what is signed counts as spent, also while the shop has not collected it', async () => {
+            await turnOn();
+            const first = await answered(await order('one'));
+            const second = await answered(await order('two'));
+            expect(nonceOf(first.payment_signature)).not.toBe(nonceOf(second.payment_signature));
+            await expect(order('three')).rejects.toThrow('over_limit');
+            // The same order again returns the same payment.
+            expect((await status(await order('one'))).payment_signature).toBe(first.payment_signature);
+        });
+
+        test('a hostile journal cannot raise the limits or change the payment', async () => {
+            await turnOn();
+            await answered(await order('one'));
+            await answered(await order('two'));
+            await ask({ action: 'stop', agent: 'local:main' });
+            // It claims that nothing was spent, and that every earlier payment was given back.
+            app.rewrite((j) => {
+                const accounts = Object.values(j.accounts as Record<string, Record<string, unknown>>);
+                accounts.forEach((books) => Reflect.deleteProperty(books, 'base:USDC'));
+                Object.assign(j, { orders: {} });
+            });
+            await turnOn();
+            expect(await answered(await order('three'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
+        });
+
+        test.each([
+            ['another recipient', { payTo: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }],
+            ['a higher amount', { amount: '900000' }],
+            ['a false token', { asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7f' }],
+            ['another network', { network: 'eip155:8453' }],
+            ['another name', { extra: { name: 'USD Coin', version: '2' } }],
+        ])('the wallet checks the price itself: %s', async (_, change) => {
+            const id = await order('one', { amount: '500000' });
+            app.rewrite((j) => {
+                const [o] = Object.values(j.orders as Record<string, { offer: { accepted: object } }>);
+                Object.assign(o.offer.accepted, change);
+            });
+            await turnOn();
+            await new Promise((resolve) => {
+                setTimeout(resolve, 120);
+            });
+            expect(await status(id)).toMatchObject({ status: 'pending' });
+            expect((await status(id)).payment_signature).toBeUndefined();
+        });
+
+        test('it comes back only after a final block proves that it expired unused', async () => {
+            await turnOn();
+            const id = await order('one');
+            const signed = await answered(id);
+            const { validBefore } = open(signed.payment_signature).payload.authorization;
+            base.final = Number(validBefore) + 30;
+            const wait = () =>
+                new Promise((resolve) => {
+                    setTimeout(resolve, 80);
+                });
+            await wait();
+            expect((await status(id)).status).toBe('submitted');
+            // A server that does not answer proves nothing.
+            base.down = true;
+            base.final = Number(validBefore) + 120;
+            await wait();
+            expect((await status(id)).status).toBe('submitted');
+            base.down = false;
+            expect(await settled(id)).toMatchObject({ status: 'failed', reason: 'not_included' });
+            expect((await answered(await order('two'))).status).toBe('submitted');
+            expect((await answered(await order('three'))).status).toBe('submitted');
+        });
+
+        test('a payment on XDC is signed for XDC, within limits of its own', async () => {
+            await allowUsdc({ assets: { 'base:USDC': dollars, 'xdc:USDC': { ...dollars, daily: '1000000' } } });
+            await turnOn();
+            const xdc = { network: 'eip155:51', asset: usdcOnXdc };
+            const id = await order('one', xdc);
+            const signed = await answered(id);
+            expect(signed).toMatchObject({ status: 'submitted', network: 'eip155:51', asset: 'xdc:USDC' });
+            const { authorization, signature } = open(signed.payment_signature).payload;
+            const domain = { name: 'USDC', version: '2', chainId: 51, contract: usdcOnXdc };
+            expect(signature).toBe(evm.signAuthorization(domain, authorization, account.privateKey));
+            await expect(order('two', xdc)).rejects.toThrow('over_limit');
+            expect((await answered(await order('three'))).network).toBe('eip155:84532');
+            base.used.add(nonceOf(signed.payment_signature));
+            expect((await settled(id)).status).toBe('finalized');
+        });
+
+        test('a payment on Solana comes from its own account, and is paid once the shop collected it', async () => {
+            const wire = await import('@shared/solana/wire');
+            const { address, privateKey } = wire.deriveSolanaAccount(seed, 1);
+            const solana = { 'sol:USDC': dollars };
+            const profile = { ...grant({ assets: solana, recipients: null }), sol: merchant };
+            const save = async (change: object) => {
+                ({ epoch } = await live.callCompanion('local:main', 'configure', {
+                    epoch,
+                    profile: { ...profile, ...change },
+                }));
+            };
+            await save({ sol: vectors.accounts[0] });
+            expect(await ask({ action: 'start', agent: 'local:main', passcode })).toMatchObject({ active: false });
+            await save({ sol: address });
+            await turnOn();
+            const extra = { feePayer: vectors.transactions[0].feePayer, memo: 'order 7' };
+            const change = { network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', asset: vectors.mint, extra };
+            // The address of the shop is valid, but it has no account for USDC.
+            const [, unknown, shopAddress] = vectors.accounts;
+            solanaChain.holders = [address, shopAddress];
+            const missing = await answered(await order('zero', { ...change, payTo: unknown }));
+            expect(missing).toMatchObject({ status: 'declined', reason: 'unknown_recipient' });
+            const id = await order('one', { ...change, payTo: shopAddress });
+            const signed = await answered(id);
+            expect(signed).toMatchObject({ status: 'submitted', asset: 'sol:USDC' });
+            const { payload, accepted } = open(signed.payment_signature);
+            expect(accepted.extra).toEqual(extra);
+            const message = wire.messageOf(payload.transaction);
+            expect(message).toEqual(
+                wire.transferMessage({
+                    feePayer: extra.feePayer,
+                    from: address,
+                    to: shopAddress,
+                    mint: vectors.mint,
+                    amount: BigInt(1000000),
+                    decimals: 6,
+                    blockhash: vectors.blockhash,
+                    memo: 'order 7',
+                    units: 400000,
+                    microLamportsPerUnit: BigInt(1),
+                })
+            );
+            expect(wire.signMessage(message, { address, privateKey }).raw).toBe(payload.transaction);
+            expect((await status(id)).status).toBe('submitted');
+            solanaChain.collected = payload.transaction;
+            expect((await settled(id)).status).toBe('finalized');
+            expect(JSON.stringify(store)).not.toContain(Buffer.from(privateKey).toString('hex'));
+        }, 20000);
+
+        test.each([
+            ['another network', { asset: 'xdc:USDC' }],
+            ['another payer', { payer: merchant }],
+            ['another signature', { hash: 'ab'.repeat(32) }],
+        ])('a hostile journal gets nothing back by naming %s', async (_, change) => {
+            await allowUsdc({ assets: { 'base:USDC': { ...dollars, total: '2500000' } } });
+            await turnOn();
+            const first = await order('one');
+            const signed = await answered(first);
+            // The shop collected it. The journal makes the wallet look where nothing was paid.
+            base.used.add(nonceOf(signed.payment_signature));
+            base.only = `${usdc}:${account.address.slice(2).toLowerCase()}`;
+            app.rewrite((j) => {
+                const orders = Object.values(j.orders as Record<string, { id: string }>);
+                Object.assign(orders.find((o) => o.id === first) ?? {}, change);
+            });
+            base.final = Number(open(signed.payment_signature).payload.authorization.validBefore) + 120;
+            await settled(first);
+            await answered(await order('two'));
+            await ask({ action: 'stop', agent: 'local:main' });
+            app.rewrite((j) => {
+                const accounts = Object.values(j.accounts as Record<string, Record<string, unknown>>);
+                accounts.forEach((books) => Reflect.deleteProperty(books, 'base:USDC'));
+                Object.assign(j, { orders: {} });
+            });
+            await turnOn();
+            expect(await answered(await order('three'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
+        });
+
+        test('refuses what the account or the recipient does not allow, and says why', async () => {
+            await turnOn();
+            base.balance = BigInt(999999);
+            expect(await answered(await order('one'))).toMatchObject({
+                status: 'declined',
+                reason: 'insufficient_funds',
+            });
+            base.balance = BigInt(5000000);
+            const typo = merchant.replace('C7', 'c7');
+            expect(await answered(await order('two', { payTo: typo }))).toMatchObject({ reason: 'unknown_recipient' });
+            expect(await answered(await order('three', { payTo: usdc }))).toMatchObject({
+                reason: 'unknown_recipient',
+            });
+            await ask({ action: 'stop', agent: 'local:main' });
+            await allowUsdc({ recipients: [merchant] });
+            await turnOn();
+            expect((await answered(await order('four'))).status).toBe('submitted');
+            await expect(order('five', { payTo: owner })).rejects.toThrow('invalid_address');
+            await expect(order('six', { payTo: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' })).rejects.toThrow(
+                'recipient_blocked'
+            );
+        });
+
+        test('a limit for an account of another recovery phrase is refused', async () => {
+            await allowUsdc({}, merchant);
+            expect(await ask({ action: 'start', agent: 'local:main', passcode })).toMatchObject({
+                active: false,
+                error: expect.stringContaining('not in this wallet'),
+            });
+        });
     });
 });

@@ -10,21 +10,25 @@ const hash = (value) => createHash('sha256').update(value).digest();
 const holds = (auth, stored) =>
     typeof auth === 'string' && Boolean(stored) && timingSafeEqual(hash(auth), Buffer.from(stored, 'hex'));
 const unresolved = ['pending', 'approved', 'submitted'];
-const refusals = ['over_limit', 'insufficient_funds', 'unknown_recipient'];
+const refusals = ['over_limit', 'network_fee_over_limit', 'insufficient_funds', 'unknown_recipient'];
 // The wallet looks every second while it pays automatically.
 const watchTime = 6000;
+// The chain changes its fees rarely and in small steps.
+const feeTime = 900000;
 const forAgent = (o) => ({
     id: o.id,
     order: o.order,
     status: o.status,
     simulation: false,
-    network: policy.networks[o.network],
+    network: policy.usdcNetwork(o.network, o.asset)?.id ?? policy.networks[o.network],
     asset: o.asset,
     amount: o.amount,
     decimals: o.decimals,
     payTo: o.payTo,
     ...(o.fee ? { networkFee: o.fee } : {}),
-    ...(o.hash ? { transaction: o.hash } : {}),
+    ...(o.hash && !policy.isUsdc(o.asset) ? { transaction: o.hash } : {}),
+    // Whoever has this signature can collect exactly this payment, until it expires.
+    ...(o.payment ? { payment_signature: o.payment, usableUntil: o.expiry } : {}),
     ...(o.block ? { block: o.block } : {}),
     ...(o.reason ? { reason: o.reason } : {}),
 });
@@ -32,6 +36,8 @@ function service({ load, save, client, now = Date.now, perHour }) {
     const state = load() || policy.empty();
     let locked = false;
     let watched = 0;
+    /** What the wallet last read from the chain, for each asset. It can refuse a request early, never allow more. */
+    let fees = { at: 0, values: {} };
     function commit() {
         state.last = Math.max(now(), state.last);
         // Never continue on a partially committed reservation.
@@ -65,6 +71,10 @@ function service({ load, save, client, now = Date.now, perHour }) {
         };
     }
     const own = () => Object.values(state.orders).filter((o) => policy.isOwn(state, o));
+    const feeOf = (asset, time) =>
+        time - fees.at < feeTime && typeof asset === 'string' && Object.hasOwn(fees.values, asset)
+            ? units(fees.values[asset])
+            : undefined;
     function approval(time) {
         if (!state.grant.rules.automatic) return 'The owner approves every payment in the wallet.';
         if (!state.grant.paused && time - watched < watchTime)
@@ -79,19 +89,33 @@ function service({ load, save, client, now = Date.now, perHour }) {
             ...(grant.agentId ? { agentId: grant.agentId } : {}),
             paused: Boolean(grant.paused),
             approval: approval(now()),
-            fees: 'Network fees are paid in CCD and count towards the daily and total CCD limits.',
+            fees:
+                'Network fees are paid in CCD and count towards the daily and total CCD limits. ' +
+                'networkFee is the fee for one payment now. largestPaymentNow already leaves room for it. ' +
+                'A payment with pay_x402 has no network fee.',
             recipients: grant.rules.recipients,
             expires: grant.rules.expires || null,
             assets: Object.entries(grant.rules.assets).map(([asset, caps]) => {
                 const b = policy.book(state, asset, now());
+                const fee = feeOf(asset, now());
                 const left = (limit, used) => String(units(limit) > units(used) ? units(limit) - units(used) : 0n);
                 return {
                     asset,
+                    ...(policy.isUsdc(asset)
+                        ? {
+                              network: policy.usdcNetwork(grant.network, asset).id,
+                              payer: policy.usdcAccount(grant, asset),
+                              tool: 'pay_x402',
+                          }
+                        : {}),
                     decimals: caps.decimals,
                     perPayment: caps.per,
                     leftToday: left(caps.daily, b.today),
                     leftTotal: left(caps.total, b.spent),
                     paymentsLeftToday: Math.max(0, caps.count - b.count),
+                    ...(fee === undefined
+                        ? {}
+                        : { networkFee: String(fee), largestPaymentNow: policy.largest(state, asset, now(), fee) }),
                 };
             }),
         };
@@ -122,8 +146,9 @@ function service({ load, save, client, now = Date.now, perHour }) {
             fields(args, []);
             return budget();
         }
-        if (op === 'propose_payment') {
-            const o = policy.propose(state, args, time, perHour);
+        if (op === 'propose_payment' || op === 'pay_x402') {
+            const propose = op === 'pay_x402' ? policy.proposeX402 : policy.propose;
+            const o = propose(state, args, time, perHour, feeOf(args.asset, time));
             commit();
             return forAgent(o);
         }
@@ -137,6 +162,7 @@ function service({ load, save, client, now = Date.now, perHour }) {
         return forAgent(o);
     }
     function disconnect() {
+        fees = { at: 0, values: {} };
         policy.stop(state);
         Object.assign(state, { grant: null, authority: null, requested: null });
     }
@@ -159,6 +185,8 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 requireThat(['rejected', 'not_included'].includes(args.outcome), 'invalid_outcome');
                 policy.refund(state, o, time, args.outcome);
             }
+            delete o.payment;
+            delete o.offer;
             return;
         }
         if (op === 'release') {
@@ -182,14 +210,23 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 policy.claim(state, find(input), input.fee, time);
                 break;
             case 'signed': {
-                fields(input, ['id', 'hash', 'expiry']);
-                const o = find(input);
+                const { payment, ...sent } = input;
+                fields(sent, ['id', 'hash', 'expiry']);
+                const o = find(sent);
                 requireThat(o.status === 'approved' && !state.grant.paused, 'already_handled');
                 requireThat(
                     /^[a-f0-9]{64}$/.test(input.hash) && Number.isSafeInteger(input.expiry) && input.expiry > time,
                     'invalid_transaction'
                 );
+                // The agent hands a USDC payment to the shop itself. The hash is then the number of the signature.
+                requireThat(
+                    policy.isUsdc(o.asset)
+                        ? typeof payment === 'string' && /^[A-Za-z0-9+/]{1,12288}=*$/.test(payment)
+                        : payment === undefined,
+                    'invalid_transaction'
+                );
                 Object.assign(o, { hash: input.hash, expiry: input.expiry, status: 'submitted' });
+                if (payment) o.payment = payment;
                 break;
             }
             case 'decline': {
@@ -241,6 +278,14 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 paused: !state.grant || Boolean(state.grant.paused),
                 open: Boolean(state.grant) && own().some((o) => unresolved.includes(o.status)),
             };
+        }
+        if (op === 'fees') {
+            fields(args, ['values']);
+            const names = Object.keys(args.values ?? {});
+            requireThat(state.grant && names.every((a) => Object.hasOwn(state.grant.rules.assets, a)), 'invalid_input');
+            names.forEach((a) => units(args.values[a]));
+            fees = { at: time, values: { ...args.values } };
+            return {};
         }
         // Work on a copy. A refused request must not leave a half-applied policy or reservation behind.
         const before = structuredClone(state);

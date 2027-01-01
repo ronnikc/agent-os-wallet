@@ -1958,11 +1958,13 @@ __metadata:
     "@floating-ui/react": ^0.27.2
     "@fontsource-variable/inter": ^6.0.2
     "@mdx-js/react": ^1.6.22
+    "@noble/curves": 2.5.2
     "@noble/ed25519": ^1.7.0
-    "@noble/hashes": ^1.3.2
+    "@noble/hashes": 2.5.1
     "@noble/post-quantum": 0.8.2
     "@protobuf-ts/grpcweb-transport": ^2.9.1
     "@protobuf-ts/runtime-rpc": ^2.8.2
+    "@scure/bip32": ^2.5.0
     "@scure/bip39": ^1.1.0
     "@storybook/addon-actions": ^8.3.5
     "@storybook/addon-docs": ^8.3.5
@@ -3392,6 +3394,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@noble/curves@npm:2.5.0":
+  version: 2.5.0
+  resolution: "@noble/curves@npm:2.5.0"
+  dependencies:
+    "@noble/hashes": 2.5.0
+  checksum: a91c3e1d467838a348924eead653a0983b207d9d2cd64bd9dafab1b478dfbe641571273144a1d892baac79e2f99b6829cc5006c1a2386324806ac92c936985ef
+  languageName: node
+  linkType: hard
+
 "@noble/curves@npm:2.5.2":
   version: 2.5.2
   resolution: "@noble/curves@npm:2.5.2"
@@ -3412,6 +3423,13 @@ __metadata:
   version: 2.0.0
   resolution: "@noble/ed25519@npm:2.0.0"
   checksum: 4404deb3ca4f7a07863a362d697dc624ff0e82083ca4e41f976f76ec6fe879363b4722529389aa1ae280fe62558d9f229c8403b0a077add8b5f1ec1290d6e2d7
+  languageName: node
+  linkType: hard
+
+"@noble/hashes@npm:2.5.0":
+  version: 2.5.0
+  resolution: "@noble/hashes@npm:2.5.0"
+  checksum: 546c8db24218166b447fd2c1239d21a37285bd25f2030825f352d6cae5003e735573983391bbfc33dc8840348d8b469152dc861bcb04c757f60f23d11b882129
   languageName: node
   linkType: hard
 
@@ -3748,10 +3766,28 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@scure/base@npm:2.5.1":
+  version: 2.5.1
+  resolution: "@scure/base@npm:2.5.1"
+  checksum: 73c4dfff8f5a73f50811b2d72283b72391e66fe3b2de4763fafa9ec28234f1f58957644efb085513f4779d2ff061485ac13dd6ed7c0bd93582dcfe91e8317c8f
+  languageName: node
+  linkType: hard
+
 "@scure/base@npm:~1.1.0":
   version: 1.1.1
   resolution: "@scure/base@npm:1.1.1"
   checksum: b4fc810b492693e7e8d0107313ac74c3646970c198bbe26d7332820886fa4f09441991023ec9aa3a2a51246b74409ab5ebae2e8ef148bbc253da79ac49130309
+  languageName: node
+  linkType: hard
+
+"@scure/bip32@npm:^2.5.0":
+  version: 2.5.0
+  resolution: "@scure/bip32@npm:2.5.0"
+  dependencies:
+    "@noble/curves": 2.5.0
+    "@noble/hashes": 2.5.0
+    "@scure/base": 2.5.1
+  checksum: 7dce105c6f27da7aee888471d2ca820e43756106aaec3068bcf6d23ab648392e0e331fffdc242a96ebca10464cd252052b11cc22b0dc44ed32dc015e0e4c4544
   languageName: node
   linkType: hard
 

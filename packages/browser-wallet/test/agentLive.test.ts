@@ -196,6 +196,8 @@ describe('live agent payments', () => {
 
     test('the wallet refuses permissions that it did not approve itself', async () => {
         const { chrome } = global as unknown as { chrome: unknown };
+        const request = (_: string, task: () => Promise<unknown>) => task();
+        Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: { request } });
         let stored: Record<string, unknown> = {};
         let reported: LiveGrant | null = null;
         Object.assign(global, {
@@ -220,21 +222,21 @@ describe('live agent payments', () => {
             },
         });
         try {
-            await expect(callCompanion('status')).rejects.toThrow('Connect your agent');
-            expect(await callCompanion('pair')).not.toHaveProperty('auth');
+            await expect(callCompanion('local:main', 'status')).rejects.toThrow('Connect your agent');
+            expect(await callCompanion('local:main', 'pair')).not.toHaveProperty('auth');
             reported = { ...grant, paused: false };
-            await expect(callCompanion('status')).rejects.toThrow('changed outside');
-            await callCompanion('configure', { profile: grant });
-            await expect(callCompanion('status')).resolves.toMatchObject({ grant: { name: 'Claude' } });
+            await expect(callCompanion('local:main', 'status')).rejects.toThrow('changed outside');
+            await callCompanion('local:main', 'configure', { profile: grant });
+            await expect(callCompanion('local:main', 'status')).resolves.toMatchObject({ grant: { name: 'Claude' } });
             // Chrome storage sorts keys. That is not a change.
             reported = Object.fromEntries(Object.entries(grant).reverse()) as LiveGrant;
-            await expect(callCompanion('status')).resolves.toBeDefined();
+            await expect(callCompanion('local:main', 'status')).resolves.toBeDefined();
             reported = { ...grant, paused: true };
-            await expect(callCompanion('status')).resolves.toBeDefined();
+            await expect(callCompanion('local:main', 'status')).resolves.toBeDefined();
             reported = { ...grant, rules: { ...grant.rules, recipients: null } };
-            await expect(callCompanion('status')).rejects.toThrow('changed outside');
-            await callCompanion('revoke');
-            await expect(callCompanion('status')).rejects.toThrow('Connect your agent');
+            await expect(callCompanion('local:main', 'status')).rejects.toThrow('changed outside');
+            await callCompanion('local:main', 'revoke');
+            await expect(callCompanion('local:main', 'status')).rejects.toThrow('Connect your agent');
         } finally {
             Object.assign(global, { chrome });
         }
