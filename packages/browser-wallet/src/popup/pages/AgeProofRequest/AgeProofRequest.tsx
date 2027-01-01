@@ -24,7 +24,7 @@ import { fullscreenPromptContext } from '@popup/page-layouts/FullscreenPromptLay
 import Button from '@popup/shared/Button';
 import { displayUrl } from '@popup/shared/utils/string-helpers';
 import { absoluteRoutes } from '@popup/constants/routes';
-import Logo from '@assets/svg/concordium-with-letters.svg';
+import Logo from '@assets/brand/logo.svg';
 import { parse } from '@shared/utils/payload-helpers';
 import { credentialsAtomWithLoading } from '@popup/store/account';
 import { useConfirmedIdentities } from '@popup/shared/utils/identity-helpers';

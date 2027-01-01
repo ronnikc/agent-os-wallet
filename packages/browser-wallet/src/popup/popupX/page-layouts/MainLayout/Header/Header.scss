@@ -489,7 +489,7 @@ dialog.aw {
     border: 0;
     background: #141718;
     color: #f4f8f8;
-    font: 15px/1.4 'DM Sans', sans-serif;
+    font: 15px/1.4 Inter, system-ui, sans-serif;
     overflow: auto;
     scrollbar-width: thin;
     scrollbar-color: #3b4746 transparent;
@@ -520,7 +520,7 @@ dialog.aw {
     h3 {
         font-weight: 700;
         line-height: 1.16;
-        letter-spacing: -0.75px;
+        letter-spacing: -0.4px;
     }
 
     h2 {

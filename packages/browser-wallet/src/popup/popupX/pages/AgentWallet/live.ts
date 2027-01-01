@@ -63,7 +63,7 @@ export type LiveState = {
 /** What the companion tells a wallet that is not connected yet. The agent chose the name itself. */
 export type LiveRequest = { requested: string | null; connected: boolean };
 
-const host = 'com.concordium.agent_wallet';
+const host = 'com.agent_os.wallet';
 const connection = 'agentWalletConnectionV1';
 /** `relay` is set for an agent outside this computer. The background of the wallet then takes the place of the companion. */
 type Connection = { auth: string; grant?: LiveGrant; relay?: true };
@@ -401,12 +401,12 @@ export async function release(order: LiveOrder, transport?: Transport) {
     return next;
 }
 
-const site = 'https://agent-os-protocol.com/concordium-agent-wallet';
+const site = 'https://agent-os-protocol.com/agent-os-wallet';
 /** Everything an agent needs to install the companion. The checksum pins the exact file built with this wallet. */
 export const agentInstructions = (
     extension: string,
     sha256: string
-) => `Set up my Concordium Agent Wallet on this computer. Do the steps yourself. Stop only when I have to act.
+) => `Set up my Agent OS Wallet on this computer. Do the steps yourself. Stop only when I have to act.
 
 1. You need to run commands on this computer itself, not in a cloud sandbox. If you cannot, tell me and stop.
 2. Check for Node.js 22.16 or newer with "node --version". If it is missing, install the current LTS version from nodejs.org.
@@ -416,8 +416,8 @@ export const agentInstructions = (
 4. Check that its SHA-256 is ${sha256}
    Never run a file with another checksum.
 5. Run: node <downloaded file> setup --agent NAME --extension ${extension}
-   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .concordium-agent-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
-6. Tell me to open the Concordium Agent Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
+   Use your own name: claude-desktop, claude-code, chatgpt, codex, antigravity, cursor or other. This installs the companion in .agent-os-wallet in my home folder, connects it to my browser and adds it to your MCP settings. If it prints MCP settings, add them yourself.
+6. Tell me to open the Agent OS Wallet in my browser, select the robot icon and follow the steps there until I select "Approve connection". Then run the "wait" command that setup printed. Repeat it until it says "Connected".
 7. Tell me in plain words what you may spend. If I must restart you before you see the MCP tools, say so. Until then use: node <installed file> call TOOL JSON
 
 Rules from now on: payments are real. Propose one only for something I asked you to pay for. I approve it in my wallet, unless I turned on automatic payments. Then check payment_status. Only "finalized" means paid. Never pay twice for the same order. Never ask for my seed phrase, passcode or private keys.`;

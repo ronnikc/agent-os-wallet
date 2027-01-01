@@ -33,6 +33,7 @@ import {
     sessionVerifiableCredentials,
     sessionVerifiableCredentialMetadataUrls,
     storedLog,
+    storedPreferredWallet,
     storedUiStyle,
     storedCustomNetwork,
     storedHasBeenSavedSeed,
@@ -81,6 +82,7 @@ const accessorMap: Record<ChromeStorageKey, StorageAccessor<any>> = {
         getGenesisHash
     ),
     [ChromeStorageKey.Log]: storedLog,
+    [ChromeStorageKey.PreferredWallet]: storedPreferredWallet,
 };
 
 export function resetOnUnmountAtom<V>(initial: V): PrimitiveAtom<V> {

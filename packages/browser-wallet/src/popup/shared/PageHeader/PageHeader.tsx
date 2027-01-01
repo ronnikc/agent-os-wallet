@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { ClassName } from 'wallet-common-helpers';
 
 import BackIcon from '@assets/svg/back-arrow.svg';
-import Logo from '@assets/svg/concordium.svg';
+import Logo from '@assets/brand/mark.svg';
 import Button from '../Button';
 
 type BaseProps = ClassName & {

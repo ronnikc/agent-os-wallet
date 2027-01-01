@@ -12,7 +12,7 @@ import Text from '@popup/popupX/shared/Text';
 import Page from '@popup/popupX/shared/Page';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { getTermsAndConditionsConfig } from '@shared/utils/network-helpers';
-import FullLogo from '@assets/svgX/UiKit/Custom/concordium-full-logo.svg';
+import FullLogo from '@assets/brand/logo.svg';
 import LandingImg from '@assets/svgX/UiKit/Custom/graphic-landing-4.svg';
 
 export default function Welcome() {

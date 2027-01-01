@@ -11,8 +11,8 @@ const { spawnSync } = require('node:child_process');
 const { runtime } = require('./runtime.cjs');
 const { service } = require('./live-service.cjs');
 const { requireThat } = require('./policy.cjs');
-const name = 'com.concordium.agent_wallet';
-const directory = '.concordium-agent-wallet';
+const name = 'com.agent_os.wallet';
+const directory = '.agent-os-wallet';
 const byId = (method, description) => ({
     name: method,
     description,
@@ -57,7 +57,7 @@ const tools = [
 ];
 const hints = {
     not_paired:
-        'Ask the owner to open the Concordium wallet in the browser, select the robot icon and approve the connection. Then try again.',
+        'Ask the owner to open the Agent OS Wallet in the browser, select the robot icon and approve the connection. Then try again.',
     inactive: 'The owner paused the agent. It can be resumed in the wallet.',
     expired: 'Access or this request has expired. The owner can renew access in the wallet with Edit limits.',
     over_limit:
@@ -95,7 +95,7 @@ function registerBrowsers(id, entry) {
     const manifest = JSON.stringify(
         {
             name,
-            description: 'Concordium agent wallet companion',
+            description: 'Agent OS Wallet companion',
             path: launcher,
             type: 'stdio',
             allowed_origins: ['chrome-extension://' + id + '/'],
@@ -123,14 +123,14 @@ function registerBrowsers(id, entry) {
     }
 }
 
-const server = 'concordium-agent-wallet';
+const server = 'agent-os-wallet';
 /** Change a settings file of another program. Keep everything else in it, and keep a copy of the original. */
 function change(file, edit) {
     const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
     const after = edit(before);
     if (after === before) return file;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (before) fs.copyFileSync(file, file + '.before-concordium');
+    if (before) fs.copyFileSync(file, file + '.before-agent-os-wallet');
     fs.writeFileSync(file, after);
     return file;
 }
@@ -217,10 +217,10 @@ async function cli(source) {
         directory,
         pipeName: server,
         name,
-        description: 'Concordium agent wallet companion',
+        description: 'Agent OS Wallet companion',
         server: { name: server, version: '0.3.0' },
         instructions:
-            'Real payments. The owner approves each one in the Concordium wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
+            'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',
         host: launcher,
         tools,

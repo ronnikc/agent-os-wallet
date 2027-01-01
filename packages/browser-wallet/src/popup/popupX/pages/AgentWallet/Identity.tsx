@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom } from '@popup/store/settings';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
+import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import {
     adopt,
     AgentId,
@@ -71,6 +72,7 @@ export default function Identity({
     const id = form ? undefined : ids.find((i) => i.key === shown) ?? ids[0];
     const ownerKey = usePrivateKey(id?.owner);
     const payerKey = usePrivateKey(id?.payer);
+    const seed = useDecryptedSeedPhrase();
     const fee = useAsyncMemo(
         () => ownerFee(client, registry),
         () => undefined,
@@ -306,12 +308,12 @@ export default function Identity({
             return button(
                 heading,
                 async () => {
-                    if (!ownerKey) throw new Error('The owner account is not ready. Try again in a moment.');
-                    await publishCard(id, registry.network, ownerKey);
+                    if (!ownerKey || !seed) throw new Error('The owner account is not ready. Try again in a moment.');
+                    await publishCard(id, registry.network, ownerKey, seed);
                     await refresh();
                 },
                 true,
-                !ownerKey,
+                !ownerKey || !seed,
                 'Signing and publishing…'
             );
         if (!id.token)
@@ -384,6 +386,12 @@ export default function Identity({
             </section>
             {alert}
             {action()}
+            {id.unsigned && (
+                <small>
+                    Two keys of the owner sign the card: the key of the account and a new quantum-safe key. This puts
+                    the new key on record for later. The account and payments still use the key of the chain.
+                </small>
+            )}
             {!isComplete(id) && !id.open && id.token && (
                 <small>The ID exists. This last step tells everyone which account pays for the agent.</small>
             )}

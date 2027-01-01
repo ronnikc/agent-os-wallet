@@ -18,9 +18,14 @@
         align-items: center;
         gap: $semantic-gap-s;
 
-        button {
+        button,
+        .form-toggle-x__root {
             flex-shrink: 0;
         }
+    }
+
+    .preferred-wallet {
+        margin-top: $semantic-gap-s;
     }
 }
 

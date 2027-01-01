@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Concordium Agent Wallet">
-  <defs>
-    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#12645c"/><stop offset="1" stop-color="#06201f"/></linearGradient>
-    <linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b9fff0"/><stop offset="1" stop-color="#4ce4cd"/></linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="url(#b)"/>
-  <path d="M64 25v14M16 66v14M112 66v14" stroke="url(#m)" stroke-width="8" stroke-linecap="round"/>
-  <circle cx="64" cy="21" r="8" fill="url(#m)"/>
-  <rect x="26" y="39" width="76" height="66" rx="20" fill="#04110f" stroke="url(#m)" stroke-width="8"/>
-  <path d="M50 62v11M78 62v11" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
-  <path d="M52 87q12 8 24 0" fill="none" stroke="url(#m)" stroke-width="6" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Agent OS Wallet"><defs><linearGradient id="ia" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#00E5D4"/><stop offset="1" stop-color="#00C0B0"/></linearGradient><linearGradient id="ib" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#00E5D4"/><stop offset="1" stop-color="#318CFF"/></linearGradient><linearGradient id="ic" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#318CFF"/><stop offset="1" stop-color="#9B5CFF"/></linearGradient><linearGradient id="id" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#9B5CFF"/><stop offset="1" stop-color="#C85BFF"/></linearGradient></defs><rect width="128" height="128" rx="28" fill="#131416"/><g transform="translate(10 10) scale(4.5)"><path d="M6.5 19.5 2.5 12.5H6.8L9.3 16.8Z" fill="url(#ia)"/><path d="M2.5 11.5 6.5 4.5 9.3 7.2 6.8 11.5Z" fill="url(#ib)"/><path d="M7.5 3.5H16.5L14.2 7H9.8Z" fill="url(#ic)"/><path d="M17.5 4.5 21.5 11.5H17.2L14.7 7.2Z" fill="url(#id)"/><path d="M21.5 12.5 17.5 19.5 14.7 16.8 17.2 12.5Z" fill="url(#ic)"/><path d="M16.5 20.5H7.5L9.8 17H14.2Z" fill="url(#ib)"/><path d="M8.9 9.9a.9.9 0 0 1 .9-.9h4.4a.9.9 0 0 1 .9.9v4.2a.9.9 0 0 1-.9.9H9.8a.9.9 0 0 1-.9-.9Z" fill="#fff"/><circle cx="13.3" cy="12" r=".85" fill="#131416"/></g></svg>

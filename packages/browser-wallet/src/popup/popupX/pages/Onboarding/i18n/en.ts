@@ -1,14 +1,14 @@
 const t = {
     intro: {
-        smartMoney: 'Verified Humans. Verified Agents. One Protocol.',
+        smartMoney: 'One wallet for you and your AI agents.',
         continue: 'Continue',
         dataRules: 'Your Data. Your Rules.',
         verify: 'Verify your access, without exposing your identity.',
     },
     welcome: {
-        smartMoney: 'Verified Humans. Verified Agents. One Protocol.',
-        speed: 'Speed Matters',
-        fastPayments: 'Make payments faster and cheaper using stablecoins.',
+        smartMoney: 'One wallet for you and your AI agents.',
+        speed: 'Your Agent. Your Limits.',
+        fastPayments: 'Your agent pays within the limits you set. You keep the keys.',
         start: 'Get started',
         proceeding: 'By proceeding, you agree with ',
         termsAndConditions: 'Terms & Conditions',
@@ -28,8 +28,8 @@ const t = {
         optionsInfo:
             'You have the option to create a new wallet or restore an existing one. How do you want to proceed?',
         or: 'or',
-        walletAccount: 'Concordium Wallet Account',
-        walletAccountDescription: 'Write your seed phrase down in order to keep your wallet account safe',
+        walletAccount: 'New wallet',
+        walletAccountDescription: 'You get a new seed phrase. Write it down and keep it safe',
         restore: 'Restore With a Seed Phrase',
         restoreDescription: 'Use your saved seed phrase to recover your existing accounts',
     },

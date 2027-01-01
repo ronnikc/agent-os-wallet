@@ -1,6 +1,6 @@
 const t = {
     intro: {
-        welcome: 'Welcome to the Concordium Wallet for web.',
+        welcome: 'Welcome to the Agent OS Wallet.',
         description:
             'On the following pages, you will be guided through the process of setting up a new wallet or restoring an existing one.',
     },

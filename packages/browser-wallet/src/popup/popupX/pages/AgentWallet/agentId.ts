@@ -13,6 +13,7 @@ import {
     TransactionStatusEnum,
 } from '@concordium/web-sdk';
 import { exclusive, readOutcome } from './live';
+import { addProof, deriveKey, readProof } from './postQuantum';
 import {
     Card,
     finalizedBinding,
@@ -69,7 +70,8 @@ export function draft(input: Pick<AgentId, 'network' | 'name' | 'owner' | 'payer
 
 // The same public card host and the same format as Agent OS Protocol and Age of Jarls use for their Agent IDs.
 const cardHost = 'https://lobby.agent-os-protocol.com';
-export async function buildCard(id: AgentId, network: Registry['network'], signingKey: string) {
+/** `seed` is the wallet seed in hex. The second key of the owner comes from it. */
+export async function buildCard(id: AgentId, network: Registry['network'], signingKey: string, seed: string) {
     const slug = id.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
@@ -78,17 +80,14 @@ export async function buildCard(id: AgentId, network: Registry['network'], signi
     const owner = `did:ccd:${network}:${id.owner}`;
     const role = 'payments';
     const time = new Date().toISOString();
-    const signatures = await signMessage(
-        AccountAddress.fromBase58(id.owner),
-        `Agent OS Agent Card\nDID: ${did}\nName: ${id.name}\nRole: ${role}\nOwner: ${owner}`,
-        buildBasicAccountSigner(signingKey)
-    );
-    // Keys in alphabetical order, then the signature. The hash on the chain covers exactly these bytes.
-    const text = JSON.stringify({
+    const sign = async (message: string) =>
+        (await signMessage(AccountAddress.fromBase58(id.owner), message, buildBasicAccountSigner(signingKey)))[0][0];
+    // Keys in alphabetical order, then the signatures. The hash on the chain covers exactly these bytes.
+    const card = {
         allowedScopes: [],
         capabilities: [role],
         createdAt: time,
-        description: 'AI agent that pays through the Concordium Agent Wallet, within limits set by its owner.',
+        description: 'AI agent that pays through the Agent OS Wallet, within limits set by its owner.',
         did,
         mediaType: 'application/a2a-agent-card+json',
         name: id.name,
@@ -96,20 +95,22 @@ export async function buildCard(id: AgentId, network: Registry['network'], signi
         owner,
         ownerAddress: id.owner,
         ownerPolicy: 'self',
-        runtime: 'concordium-agent-wallet',
+        runtime: 'agent-os-wallet',
         supportedProtocols: ['x402', 'mcp'],
         updatedAt: time,
         version: '1.0.0',
-        signature: signatures[0][0],
+        signature: await sign(`Agent OS Agent Card\nDID: ${did}\nName: ${id.name}\nRole: ${role}\nOwner: ${owner}`),
         signedBy: id.owner,
-    });
+    };
+    const text = JSON.stringify(await addProof(card, await deriveKey(seed, id.owner), sign));
+    if (!(await readProof(text))) throw new Error('The Agent Card could not be signed. Try again.');
     return { did, text };
 }
 const sha256 = async (bytes: Uint8Array) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
 
 /** Step 1. The owner signs the public card, and the wallet checks that the host serves exactly what was signed. */
-export async function publishCard(id: AgentId, network: Registry['network'], signingKey: string) {
-    const { did, text } = await buildCard(id, network, signingKey);
+export async function publishCard(id: AgentId, network: Registry['network'], signingKey: string, seed: string) {
+    const { did, text } = await buildCard(id, network, signingKey, seed);
     const url = `${cardHost}/agent-cards/${encodeURIComponent(did)}`;
     const options = { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' } as const;
     const timeout = () => AbortSignal.timeout(20000);

@@ -34,6 +34,7 @@ export const themeAtom = atomWithChromeStorage<Theme>(ChromeStorageKey.Theme, Th
 export const uiStyleAtom = atomWithChromeStorage<UiStyle>(ChromeStorageKey.UiStyle, UiStyle.WalletX, true);
 export const memoryStoreUpdateAtom = atomWithChromeStorage<number>(ChromeStorageKey.MemoryStoreUpdate, 0, true);
 export const hasBeenOnBoardedAtom = atomWithChromeStorage<boolean>(ChromeStorageKey.HasBeenOnboarded, false, true);
+export const preferredWalletAtom = atomWithChromeStorage<boolean>(ChromeStorageKey.PreferredWallet, false);
 export const hasBeenSavedSeedAtom = atomWithChromeStorage<boolean>(ChromeStorageKey.HasBeenSavedSeed, true, false);
 
 const storedNetworkConfigurationAtom = atomWithChromeStorage<NetworkConfiguration>(

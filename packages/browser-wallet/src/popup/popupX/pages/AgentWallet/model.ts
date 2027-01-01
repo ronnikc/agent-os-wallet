@@ -60,7 +60,7 @@ export function short(s: string) {
     return s.length > 20 ? `${s.slice(0, 8)}…${s.slice(-7)}` : s;
 }
 export const instructions = [
-    'Connect to my local Concordium Browser Wallet review companion using MCP over stdio.',
+    'Connect to my local Agent OS Wallet review companion using MCP over stdio.',
     'Use the installed companion directory. Ask me for the path if needed.',
     'Command: node   Arguments: ["<absolute path>/agent-companion/local.cjs", "mcp"]',
     'List the tools and confirm propose_payment, payment_status and cancel_proposal are available.',

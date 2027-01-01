@@ -237,6 +237,8 @@ export const storedSiteAccounts = useIndexedStorage(
     makeIndexedStorageAccessor<Record<string, string[]>>('local', ChromeStorageKey.SiteAccounts),
     getGenesisHash
 );
+/** Concordium websites use this wallet, also if Concordium's own wallet is installed. */
+export const storedPreferredWallet = makeStorageAccessor<boolean>('local', ChromeStorageKey.PreferredWallet);
 export const storedLog = makeStorageAccessor<Log[]>('local', ChromeStorageKey.Log);
 
 export const sessionOpenPrompt = makeStorageAccessor<boolean>('session', ChromeStorageKey.OpenPrompt);

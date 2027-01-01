@@ -50,7 +50,8 @@ const config: BuildOptions = {
     },
     // The wallet runs the payment policy of the companion itself for an agent that comes through a relay.
     alias: { 'node:crypto': './src/shared/node/crypto.ts', 'node:buffer': './src/shared/node/buffer.ts' },
-    loader: { '.jpg': 'dataurl', '.png': 'dataurl' },
+    loader: { '.jpg': 'dataurl', '.png': 'dataurl', '.woff2': 'file' },
+    assetNames: 'assets/fonts/[name]',
     plugins: [
         svgrPlugin(),
         sassPlugin(),

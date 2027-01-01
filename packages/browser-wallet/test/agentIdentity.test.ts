@@ -35,10 +35,12 @@ import {
     publishCard,
     saveId,
 } from '@popup/popupX/pages/AgentWallet/agentId';
+import { readProof } from '@popup/popupX/pages/AgentWallet/postQuantum';
 
 // The Node types of this project know webcrypto only by name.
 const { subtle } = webcrypto as unknown as Crypto;
 const ed = { name: 'Ed25519' };
+const seed = 'ab'.repeat(64);
 const secret = { owner: '11'.repeat(32), payer: '22'.repeat(32), sponsor: '33'.repeat(32) };
 const owner = '4QvZXeKbWf1GYVSBuKnpPmFnfU9VB8eYQgSEPFh1JpFQc7kaih';
 const payer = '3S9daBAbLBN3UtvXQHcurkvBbNdFfDJteAKk8ZghUVENBtPfBg';
@@ -429,7 +431,7 @@ describe('live Agent ID', () => {
         });
         Object.assign(globalThis, { fetch: host });
         const id = await start({ unsigned: true });
-        const { card, unsigned } = await publishCard(id, 'mainnet', secret.owner);
+        const { card, unsigned } = await publishCard(id, 'mainnet', secret.owner, seed);
         expect(unsigned).toBe(false);
         const [[url, text]] = Object.entries(cards);
         expect(card).toEqual({
@@ -446,12 +448,28 @@ describe('live Agent ID', () => {
         expect(Object.keys(json).sort()).toEqual(
             [
                 ...['allowedScopes', 'capabilities', 'createdAt', 'description', 'did', 'mediaType', 'name', 'network'],
-                ...['owner', 'ownerAddress', 'ownerPolicy', 'runtime', 'signature', 'signedBy', 'supportedProtocols'],
+                ...[
+                    'owner',
+                    'ownerAddress',
+                    'ownerPolicy',
+                    'proof',
+                    'runtime',
+                    'signature',
+                    'signedBy',
+                    'supportedProtocols',
+                ],
                 ...['updatedAt', 'version'],
             ].sort()
         );
+        // Both keys of the owner sign the whole card.
+        const proof = await readProof(text);
+        expect(proof?.message).toContain(`DID: ${json.did}\nOwner: did:ccd:mainnet:${owner}\nML-DSA-65 key SHA-256: `);
+        const ownerProof = { 0: { 0: proof?.ownerSignature ?? '' } };
+        expect(await verifyMessageSignature(proof?.message ?? '', ownerProof, await account(owner, secret.owner))).toBe(
+            true
+        );
         tamper = true;
-        await expect(publishCard(id, 'mainnet', secret.owner)).rejects.toThrow('could not be published');
+        await expect(publishCard(id, 'mainnet', secret.owner, seed)).rejects.toThrow('could not be published');
     });
 
     test('an Agent ID from another app can be used only by its owner', async () => {

@@ -1,5 +1,5 @@
 const t = {
-    title: 'Concordium',
+    title: 'Agent OS Wallet',
     nav: {
         home: 'Home',
         setup: 'Settings',

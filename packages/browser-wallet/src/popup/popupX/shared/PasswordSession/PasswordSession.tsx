@@ -5,6 +5,7 @@ import { SubmitHandler, useForm } from 'react-hook-form';
 import { encryptedSeedPhraseAtom } from '@popup/store/settings';
 import { decrypt } from '@shared/utils/crypto';
 import { MemoryStoreKeys, useSetMemoryStore } from '@popup/shared/utils/background-storage-helpers';
+import Logo from '@assets/brand/logo.svg';
 import Page from '@popup/popupX/shared/Page';
 import Text from '@popup/popupX/shared/Text';
 import Form from '@popup/popupX/shared/Form/Form';
@@ -42,7 +43,7 @@ export default function PasswordSession() {
         <div className="main-layout-x">
             <Page className="session-password-x">
                 <Page.Main>
-                    <span className="concordium-logo-white" />
+                    <Logo className="brand-logo" />
                     <Text.MainRegular>{t('enterPassword')}</Text.MainRegular>
                     <Form id="session-password-form" onSubmit={handleSubmit} formMethods={form}>
                         {(f) => {

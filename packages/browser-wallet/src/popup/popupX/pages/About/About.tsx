@@ -75,9 +75,7 @@ export default function About() {
                 <Text.Heading>{t('support')}</Text.Heading>
                 <Text.Capture>
                     {t('supportDescription')}
-                    <Text.ExternalLink path="mailto:support@concordium.software">
-                        support@concordium.software
-                    </Text.ExternalLink>
+                    <Text.ExternalLink path={urls.support}>{t('supportLink')}</Text.ExternalLink>
                 </Text.Capture>
             </Page.Main>
             <Page.Footer>
