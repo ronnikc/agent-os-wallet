@@ -46,6 +46,7 @@ import {
     sendMove,
     sendTransfer,
     SentTransfer,
+    SMALLEST_MOVE,
     USDC_DECIMALS,
     UsdcNetwork,
     usdcNetworkOf,
@@ -476,9 +477,12 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         {target && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
-                        {largest !== undefined && (
-                            <Text.Capture>{t('moveMost', { amount: largest.toString() })}</Text.Capture>
-                        )}
+                        <Text.Capture>
+                            {t(largest === undefined ? 'moveLeast' : 'moveMost', {
+                                least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS),
+                                most: largest?.toString(),
+                            })}
+                        </Text.Capture>
                         {problem}
                     </form>
                 )}
