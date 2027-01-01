@@ -214,7 +214,8 @@ describe('an agent through a relay', () => {
             runtime: { getContexts: async () => [] },
         };
         await start();
-    });
+        // The first start also translates the code, which takes longer than usual on a busy computer.
+    }, 120000);
     afterEach(async () => {
         full = false;
         if (store.agentWalletRelayV1) await revoke();
