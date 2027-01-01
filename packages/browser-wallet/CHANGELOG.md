@@ -9,6 +9,7 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 -   Move real USDC between Base, XDC Network and Solana, at most 100 USDC at once for now.
 -   If Circle does not deliver a move to Base or XDC Network within half an hour, you can do it yourself, for the network fee there. The wallet checks that it is your move, and the network accepts it only once.
 -   The overview shows what each account has for the fees of every network, such as ETH on Base and SOL on Solana.
+-   **Activity** lists the USDC payments of every network next to those on Concordium. A move is one line.
 -   **Move** says which coin you need to send the USDC on from the other network.
 
 ## 0.9.0

@@ -97,6 +97,6 @@ Seven moves of test USDC between Base Sepolia, XDC Apothem and Solana Devnet arr
 
 Two deliveries by the wallet itself, one on Base Sepolia and one on XDC Apothem, arrived as well.
 
-Three moves of real USDC, from Base to XDC Network, from Base to Solana and from Solana to Base, arrived with exactly the amount that the wallet had shown.
+Four moves of real USDC, from Base to XDC Network and Solana and from both back to Base, arrived with exactly the amount that the wallet had shown.
 
-Not tested yet: moves of real USDC from XDC Network and between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Not tested yet: moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.

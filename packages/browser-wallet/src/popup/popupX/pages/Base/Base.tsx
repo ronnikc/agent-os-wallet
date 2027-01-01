@@ -49,17 +49,14 @@ import {
     SMALLEST_MOVE,
     USDC_DECIMALS,
     UsdcNetwork,
-    usdcNetworkOf,
     usdcNetworks,
 } from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
 import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
+import { isLate, networkName, paymentsOf, usdc } from './payments';
 
 const REFRESH = 8000;
-// After this a move takes longer than usual.
-const LATE = 30 * 60000;
-const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
 // A fee is rounded up, so that the screen never shows less than what can be taken.
 function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) {
     const unit = 10n ** BigInt(coinDecimals - 9);
@@ -67,8 +64,6 @@ function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) 
 }
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
-const short = (address: string) =>
-    address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
 const dateOf = (time: number) =>
     new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -167,64 +162,17 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             active = false;
         };
     }, [network, account.address, held]);
-    const nameOf = (id: string) => usdcNetworkOf(id)?.name ?? id;
-    // A move is one line, although it is several transactions.
-    const ofMoves = moves.flatMap((m) => [m.hash, m.arrival, m.later?.hash, m.claim?.hash]);
-    const isLate = (m: Move) => m.status === 'delivering' && Date.now() - m.time > LATE;
     /** Moves to this account that Circle did not deliver in time. The owner can do it. */
     const overdue = moves.filter(
         (m) => isLate(m) && m.target === network.id && m.to === account.address && canClaim(network)
     );
-    const moveLine = (m: Move) => {
-        const out = m.source === network.id && m.from === account.address;
-        const other = { network: nameOf(out ? m.target : m.source) };
-        const title = {
-            sent: t('moveStarted'),
-            delivering: out ? t('movingTo', other) : t('movingFrom', other),
-            arrived: out ? t('movedTo', other) : t('movedFrom', other),
-            failed: t('status.failed'),
-            replaced: t('status.replaced'),
-        }[m.status];
-        return {
-            key: m.hash,
-            network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
-            hash: m.arrival && !out ? m.arrival : m.hash,
-            time: m.time,
-            title,
-            other: t(isLate(m) ? 'moveLate' : 'ownAccount'),
-            amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
-        };
-    };
-    const payments = [
-        ...moves.map(moveLine),
-        // What the chain confirms replaces the own record of the same payment.
-        ...transfers
-            .filter(({ hash }) => !found.some((f) => f.hash === hash))
-            .map((sent) => ({
-                key: sent.hash,
-                network,
-                hash: sent.hash,
-                time: sent.time,
-                title: t(`status.${sent.status}`),
-                other: t('toShort', { address: short(sent.to) }),
-                amount: `−${usdc(sent.amount)} USDC`,
-            })),
-        ...found
-            .filter(({ hash }) => !ofMoves.includes(hash))
-            .map(({ id, hash, time, out, other, amount: moved }) => ({
-                key: id,
-                network,
-                hash,
-                time,
-                title: t(out ? 'status.done' : 'received'),
-                other: t(out ? 'toShort' : 'from', {
-                    address:
-                        holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name ??
-                        short(other),
-                }),
-                amount: `${out ? '−' : '+'}${usdc(moved)} USDC`,
-            })),
-    ].sort((a, b) => b.time - a.time);
+    const payments = paymentsOf(
+        t,
+        network,
+        account.address,
+        { moves, transfers, found },
+        (other) => holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name
+    );
 
     const leave = () => {
         setView('overview');
@@ -342,7 +290,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         </div>
                         {overdue.map((m) => (
                             <Card key={m.hash} className="base-x__late">
-                                <Text.Main>{t('lateTitle', { network: nameOf(m.source) })}</Text.Main>
+                                <Text.Main>{t('lateTitle', { network: networkName(m.source) })}</Text.Main>
                                 <Text.Capture>
                                     {t(m.claim?.status === 'sent' ? 'lateSent' : 'lateNote', {
                                         amount: usdc(m.least),
@@ -479,7 +427,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         )}
                         <Text.Capture>
                             {t(largest === undefined ? 'moveLeast' : 'moveMost', {
-                                least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS),
+                                least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS, 0),
                                 most: largest?.toString(),
                             })}
                         </Text.Capture>

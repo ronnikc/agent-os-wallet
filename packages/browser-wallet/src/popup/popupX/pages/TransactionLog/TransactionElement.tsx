@@ -13,7 +13,7 @@ import DropDown from '@assets/svgX/drop-down.svg';
 import TransactionAmount from './TransactionAmount';
 import { mapTypeToText, memoToString, onlyTime } from './util';
 
-const SPACING = 4;
+export const SPACING = 4;
 const MEMO_SPACING = 10;
 export const TRANSACTION_ELEMENT_HEIGHT = 68; // element height + row spacing = rem(64px) + rem(4px)
 
