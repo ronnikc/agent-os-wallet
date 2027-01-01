@@ -103,9 +103,16 @@ function signEvm(network: EvmNetwork, order: LiveOrder, to: string, account: Acc
 }
 // The network refuses a transaction after 150 blocks, which takes about a minute.
 const SOLANA_TIME = 90000;
+/**
+ * How much the network may compute for a payment. Some services accept at most 60,000, and others 400,000. The transfer
+ * takes less than 7,000 and a plain note about 360 for each letter. Other letters can take far more.
+ */
+const unitsFor = (note: string) => (/^[ -~]{0,128}$/.test(note) ? 60000 : 400000);
 function signSolana(network: SolanaNetwork, order: LiveOrder, to: string, account: Account, blockhash: string): Signed {
     const offer = order.offer as Offer;
     const { feePayer, memo } = (offer.accepted as Accepted).extra as { feePayer: string; memo?: string };
+    // Two payments for the same price have to differ.
+    const note = memo ?? toHex(crypto.getRandomValues(new Uint8Array(16))).slice(2);
     const message = transferMessage({
         feePayer,
         from: account.address,
@@ -114,10 +121,8 @@ function signSolana(network: SolanaNetwork, order: LiveOrder, to: string, accoun
         amount: BigInt(order.amount),
         decimals: USDC_DECIMALS,
         blockhash,
-        // Two payments for the same price have to differ.
-        memo: memo ?? toHex(crypto.getRandomValues(new Uint8Array(16))).slice(2),
-        // The most that services accept. A long note of a shop needs a lot, and unused units cost the service almost nothing.
-        units: 400000,
+        memo: note,
+        units: unitsFor(note),
         microLamportsPerUnit: 1n,
     });
     return {

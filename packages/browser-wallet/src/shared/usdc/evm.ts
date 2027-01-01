@@ -101,7 +101,8 @@ export async function follow(network: EvmNetwork, t: SentTransfer): Promise<Sent
     const result = (r: { status: string }) => (number(r.status) === 1n ? 'done' : 'failed');
     const found = await receipt();
     if (found) return result(found);
-    if (number(await rpc(network, 'eth_getTransactionCount', [t.from, 'latest'])) > BigInt(t.nonce)) {
+    // Only what can no longer change counts, because the answers can come from different servers.
+    if (number(await rpc(network, 'eth_getTransactionCount', [t.from, 'finalized'])) > BigInt(t.nonce)) {
         // The number of this transfer was used. Look again, because it may have arrived between the two questions.
         const late = await receipt();
         return late ? result(late) : 'replaced';

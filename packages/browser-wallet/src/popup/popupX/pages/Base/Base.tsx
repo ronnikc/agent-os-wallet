@@ -143,7 +143,9 @@ function Account({ network, holders }: ViewProps) {
                         </button>
                     ))}
                 </div>
-                <Text.Capture className="base-x__test">{t('test', { network: network.name })}</Text.Capture>
+                <Text.Capture className="base-x__test">
+                    {t(network.test ? 'test' : 'real', { network: network.name })}
+                </Text.Capture>
                 {view === 'overview' && (
                     <>
                         <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">

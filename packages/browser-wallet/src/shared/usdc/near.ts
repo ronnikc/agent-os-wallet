@@ -12,7 +12,7 @@ import { Account, Balance, NearNetwork, NetworkError, PreparedTransfer, rpc, Sen
 
 type At = { finality: 'final' } | { block_id: number };
 const final: At = { finality: 'final' };
-const archive = (network: NearNetwork) => ({ ...network, rpc: network.archive });
+const archive = (network: NearNetwork) => ({ ...network, rpc: network.archive, backup: undefined });
 const says = (e: unknown, text: string) => e instanceof NetworkError && e.detail.includes(text);
 
 async function view<T>(network: NearNetwork, method: string, args: object, at: At = final): Promise<T> {

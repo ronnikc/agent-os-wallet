@@ -52,6 +52,17 @@ Each agent has its own limits, history and Agent ID. The robot icon then opens t
 
 The names keep the agents on this computer apart. They are not a lock: a program on your computer that uses the name of another agent can ask for payments within the limits of that one.
 
+## Pay in USDC
+
+The wallet also holds USDC on Base, XDC Network, Solana and NEAR. The accounts come from your recovery phrase, and each agent has its own.
+
+1. On the overview, select one of these networks. **My account** is yours, the tabs next to it belong to your agents.
+2. Select **Receive** and copy the address. Send only USDC, and only on that network. On Testnet, [faucet.circle.com](https://faucet.circle.com) gives free test USDC.
+3. To let an agent pay, open it with the robot icon, select **Edit limits** and choose USDC under **Add a token**. These limits are separate from the limits in CCD. Then send USDC to the account of the agent, which you find in its tab on the USDC page.
+4. Give the agent the address of an x402 service, for example "Pay for this page with my wallet: ADDRESS". The service pays the network fee.
+
+To send USDC yourself you need a little of the coin of that network for the fee, such as ETH on Base. An agent does not need it. The wallet shows Mainnet or Testnet, never both, and follows the network you chose. Every USDC page says whether the money is real.
+
 ## Let it pay by itself
 
 This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients or choose **Any account**, and confirm with your wallet passcode.
@@ -68,8 +79,8 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 ## What has been tested
 
-This version was tested in Chromium on Linux against a simulated network: accounts, Agent IDs, payments, automatic payments and the relay, and both wallets side by side. It has made no transaction on a public network yet.
+On public networks: an agent paid 0.01 test USDC several times on Base Sepolia, one of them to a shop on the internet, and an account on NEAR Testnet was opened. The USDC contracts on Base and XDC Network accepted a signature of the wallet in a trial run without sending money. Concordium payments and Agent IDs come from the Concordium Agent Wallet test build, which made real payments and minted Agent IDs on Testnet and Mainnet.
 
-The payment code comes from the Concordium Agent Wallet test build 2.12.2.8. That build made real payments on Testnet and Mainnet and minted an Agent ID on both.
+In Chromium on Linux against simulated networks: accounts, Agent IDs, payments on every network, automatic payments, several agents, the relay, and both wallets side by side.
 
-Not tested yet: setup on Windows or macOS, token payments on a public network, and agents other than Claude.
+Not tested yet: a payment in real USDC, payments with test USDC on XDC Apothem, Solana Devnet and NEAR Testnet, Windows, protocol-level tokens on a public network, and agents other than Claude.

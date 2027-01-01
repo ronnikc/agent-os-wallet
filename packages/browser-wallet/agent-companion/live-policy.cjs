@@ -7,8 +7,30 @@ const networks = Object.freeze({
     '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478': 'mainnet',
     '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': 'testnet',
 });
-/** USDC next to each Concordium network. Only Circle's own contracts count. Mainnet follows after the tests. */
+/** USDC next to each Concordium network. Only Circle's own contracts count, under the name that each of them signs with. */
 const usdcNetworks = Object.freeze({
+    '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478': {
+        'base:USDC': {
+            id: 'eip155:8453',
+            contract: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+            name: 'USD Coin',
+            version: '2',
+        },
+        'xdc:USDC': {
+            id: 'eip155:50',
+            contract: '0xfa2958cb79b0491cc627c1557f441ef849ca8eb1',
+            name: 'USDC',
+            version: '2',
+        },
+        'sol:USDC': {
+            id: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+            mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        },
+        'near:USDC': {
+            id: 'near:mainnet',
+            token: '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
+        },
+    },
     '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': {
         'base:USDC': {
             id: 'eip155:84532',
@@ -80,8 +102,7 @@ function solanaAddress(value) {
 const isNear = (value) =>
     typeof value === 'string' &&
     value.length <= 64 &&
-    (/^[0-9a-f]{64}$/.test(value) ||
-        /^(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\.)+[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(value));
+    (/^[0-9a-f]{64}$/.test(value) || /^(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\.)+[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(value));
 function nearAddress(value) {
     requireThat(isNear(value), 'invalid_address');
     return value;

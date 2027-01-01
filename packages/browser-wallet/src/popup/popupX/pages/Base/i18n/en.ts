@@ -1,6 +1,7 @@
 const t = {
     title: 'USDC on {{network}}',
     test: 'Test money on {{network}}. It has no value.',
+    real: 'Real money on {{network}}. This wallet is a test build, so use small amounts.',
     owner: 'My account',
     earlier: 'Earlier agent',
     agentNote: 'Your agent can only ever pay from this account. Fill it with what the agent may use.',
@@ -31,7 +32,8 @@ const t = {
     activity: 'Sent from this wallet',
     empty: 'Nothing sent yet.',
     status: { sent: 'Waiting for the network', done: 'Done', failed: 'Failed, nothing was sent', replaced: 'Not sent' },
-    unavailable: 'USDC is available next to Concordium Testnet for now. Choose Testnet in the network settings.',
+    unavailable:
+        'USDC is available next to Concordium Mainnet and Testnet. Choose one of them in the network settings.',
 };
 
 export default t;

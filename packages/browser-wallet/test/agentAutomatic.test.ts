@@ -25,13 +25,16 @@ const node = {
     missing: false,
     down: false,
     result: 'transfer' as 'transfer' | 'failed' | 'open' | 'lost',
+    genesis: testnet.genesisHash,
 };
 /** Base Sepolia and XDC Apothem. Everything but the two USDC contracts is a wrong address here. */
 const usdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 const usdcOnXdc = '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4';
+const usdcOnMainnet = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const servers: Record<string, string> = {
     'https://sepolia.base.org': usdc,
     'https://rpc.apothem.network': usdcOnXdc,
+    'https://mainnet.base.org': usdcOnMainnet,
 };
 const merchant = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
 /** `only` is the one contract and payer where a payment was collected. */
@@ -117,7 +120,7 @@ jest.mock('@concordium/web-sdk', () => {
             if (node.down) throw new Error('offline');
         };
 
-        getConsensusStatus = async () => ({ genesisBlock: testnet.genesisHash, lastFinalizedBlock: 'cd'.repeat(32) });
+        getConsensusStatus = async () => ({ genesisBlock: node.genesis, lastFinalizedBlock: 'cd'.repeat(32) });
 
         getBlockInfo = async () => ({ blockSlotTime: new Date() });
 
@@ -252,7 +255,7 @@ describe('automatic agent payments', () => {
     const grant = (rules = {}) => ({
         name: 'Claude',
         payer,
-        network: testnet.genesisHash,
+        network: node.genesis,
         client: 'did:key:z',
         rules: { assets: { CCD: caps }, recipients: [shop], expires: Date.now() + day, automatic: true, ...rules },
     });
@@ -263,7 +266,7 @@ describe('automatic agent payments', () => {
     beforeEach(async () => {
         jest.resetModules();
         Object.assign(node, { sent: [], balance: BigInt(100000000), fee: BigInt(1000000), missing: false, tokens: [] });
-        Object.assign(node, { down: false, result: 'transfer' });
+        Object.assign(node, { down: false, result: 'transfer', genesis: testnet.genesisHash });
         app = companion();
         windows = [{}];
         const credential = (address: string, credNumber: number) => ({
@@ -832,6 +835,38 @@ describe('automatic agent payments', () => {
             expect((await answered(await order('three'))).status).toBe('submitted');
         });
 
+        test('on Mainnet only real USDC counts, signed with the name of that contract', async () => {
+            const real = {
+                network: 'eip155:8453',
+                asset: usdcOnMainnet,
+                extra: { name: 'USD Coin', version: '2' },
+            };
+            await expect(order('zero', real)).rejects.toThrow('unsupported_offer');
+            node.genesis = mainnet.genesisHash;
+            store.networkConfiguration = mainnet;
+            ['identities', 'credentials'].forEach((name) => {
+                store[name] = { [mainnet.genesisHash]: mocked(store[name])[testnet.genesisHash] };
+            });
+            // An agent never moves from test money to real money. It connects again, and the owner sets new limits.
+            await expect(allowUsdc()).rejects.toThrow('revoke first');
+            await live.callCompanion('local:main', 'revoke', { epoch });
+            ({ epoch } = await live.callCompanion('local:main', 'pair'));
+            await allowUsdc();
+            await turnOn();
+            await expect(order('zero')).rejects.toThrow('unsupported_offer');
+            await expect(order('zero', { ...real, extra: offer.extra })).rejects.toThrow('unsupported_offer');
+            const id = await order('one', real);
+            const signed = await answered(id);
+            expect(signed).toMatchObject({ status: 'submitted', network: 'eip155:8453', asset: 'base:USDC' });
+            const { authorization, signature } = open(signed.payment_signature).payload;
+            const domain = { name: 'USD Coin', version: '2', chainId: 8453, contract: usdcOnMainnet };
+            expect(signature).toBe(evm.signAuthorization(domain, authorization, account.privateKey));
+            await answered(await order('two', real));
+            await expect(order('three', real)).rejects.toThrow('over_limit');
+            base.used.add(nonceOf(signed.payment_signature));
+            expect((await settled(id)).status).toBe('finalized');
+        });
+
         test('a payment on XDC is signed for XDC, within limits of its own', async () => {
             await allowUsdc({ assets: { 'base:USDC': dollars, 'xdc:USDC': { ...dollars, daily: '1000000' } } });
             await turnOn();
@@ -876,7 +911,7 @@ describe('automatic agent payments', () => {
             const { payload, accepted } = open(signed.payment_signature);
             expect(accepted.extra).toEqual(extra);
             const message = wire.messageOf(payload.transaction);
-            expect(message).toEqual(
+            const expected = (memo: string, units: number) =>
                 wire.transferMessage({
                     feePayer: extra.feePayer,
                     from: address,
@@ -885,15 +920,20 @@ describe('automatic agent payments', () => {
                     amount: BigInt(1000000),
                     decimals: 6,
                     blockhash: vectors.blockhash,
-                    memo: 'order 7',
-                    units: 400000,
+                    memo,
+                    units,
                     microLamportsPerUnit: BigInt(1),
-                })
-            );
+                });
+            // Some services accept no more than this for a simple payment.
+            expect(message).toEqual(expected('order 7', 60000));
             expect(wire.signMessage(message, { address, privateKey }).raw).toBe(payload.transaction);
             expect((await status(id)).status).toBe('submitted');
             solanaChain.collected = payload.transaction;
             expect((await settled(id)).status).toBe('finalized');
+            // Other letters need far more, so a payment with them asks for more.
+            const long = await order('two', { ...change, payTo: shopAddress, extra: { ...extra, memo: '字' } });
+            const other = open((await answered(long)).payment_signature).payload.transaction;
+            expect(wire.messageOf(other)).toEqual(expected('字', 400000));
             expect(JSON.stringify(store)).not.toContain(Buffer.from(privateKey).toString('hex'));
         }, 20000);
 

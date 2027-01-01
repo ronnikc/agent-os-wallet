@@ -2,6 +2,18 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.8.0
+
+### Added
+
+-   USDC on Mainnet: Base, XDC Network, Solana and NEAR, for you and for each agent, next to Concordium Mainnet. Only Circle's own contracts count, and real money and test money never mix. An agent that is connected on Testnet has to connect again for Mainnet.
+-   Base and XDC Network have a second server of another operator, for when the first one is down or limits its visitors.
+
+### Fixed
+
+-   Payments on Solana ask for less computing, because some services refused them.
+-   A USDC transfer on Base or XDC counts as not sent only if that can no longer change.
+
 ## 0.7.0
 
 ### Added
