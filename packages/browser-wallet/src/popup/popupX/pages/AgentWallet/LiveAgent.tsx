@@ -81,6 +81,8 @@ const reasonText: Record<string, string> = {
 const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.toString(), 6)} CCD`;
 const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${assetName(o.asset)}`;
 const DAY = 86400000;
+/** Below 10 CCD, network fees alone use up the account after a few payments. */
+const lowBalance = BigInt(10000000);
 const sameRecipient = (a: LiveOrder, b: LiveOrder) => sameAccount(a.payTo, b.payTo);
 const known = (order: LiveOrder, orders: LiveOrder[] = []) =>
     orders.some((o) => o.id !== order.id && o.status === 'finalized' && sameRecipient(o, order));
@@ -349,19 +351,19 @@ function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }
 
 type Props = {
     accounts: { address: string; name: string }[];
-    current: string;
     close: () => void;
     /** Chrome closed the window to ask for a permission while the owner was connecting an agent. */
     resume?: boolean;
     review?: () => void;
     create: () => void;
+    /** Open the page of the wallet that sends CCD from one account of the owner to the other. */
+    fund: (from: string, to: string) => void;
 };
-export default function LiveAgent({ accounts, current, close, resume, review, create }: Props) {
+export default function LiveAgent({ accounts, close, resume, review, create, fund }: Props) {
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const registry = registryOf(network.genesisHash);
     const isMainnet = network.genesisHash === mainnet.genesisHash;
-    const others = accounts.filter((a) => a.address !== current);
     const [view, setView] = useState<View>('start');
     const [state, setState] = useState<LiveState>();
     const [ids, setIds] = useState<AgentId[]>([]);
@@ -370,7 +372,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const [taken, setTaken] = useState(false);
     const [instructions, setInstructions] = useState('');
     const [copied, setCopied] = useState('');
-    const [payer, setPayer] = useState((others[0] ?? accounts[0]).address);
+    const [payer, setPayer] = useState(accounts[accounts.length - 1].address);
     const [limits, setLimits] = useState<Record<string, Draft>>({ CCD: starter });
     const [asset, setAsset] = useState('CCD');
     const [anyone, setAnyone] = useState(true);
@@ -399,6 +401,15 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const [balance, setBalance] = useState<{ holder: string; info: AccountInfo }>();
     // An answer about another account can arrive late. Never show it for this one.
     const info = balance?.holder === holder ? balance.info : undefined;
+    // The owner of the ID fills up the agent's account. Without an ID it is the first other account.
+    const source =
+        ids.find(
+            (id) =>
+                id.token && id.payer === holder && id.owner !== holder && accounts.some((a) => a.address === id.owner)
+        )?.owner ?? accounts.find((a) => a.address !== holder)?.address;
+    // An agent that pays only in USDC needs no CCD.
+    const needsCcd = Object.keys(grant?.rules.assets ?? {}).some((a) => !isUsdcAsset(a));
+    const isLow = needsCcd && info && info.accountAvailableBalance.microCcdAmount < lowBalance;
     useEffect(() => {
         let stopped = false;
         client.getAccountInfo(AccountAddress.fromBase58(holder)).then(
@@ -675,7 +686,6 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                     registry && (
                         <Identity
                             accounts={accounts}
-                            current={current}
                             payer={usable ? grant.payer : undefined}
                             registry={registry}
                             ids={ids}
@@ -943,6 +953,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     {rules.automatic ? 'Automatic, without asking' : 'You approve each one'}
                                 </Row>
                                 {usable && <Row title="Pays from">{short(grant.payer)}</Row>}
+                                {info && <Row title="This account holds">{microCcd(info.accountAvailableBalance)}</Row>}
                                 {agentId && <Row title="Agent ID">#{agentId.token}</Row>}
                                 {Object.entries(rules.assets).map(([a, c]) => (
                                     <React.Fragment key={a}>
@@ -978,9 +989,6 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             )}
                             {rules.automatic && (
                                 <>
-                                    {info && (
-                                        <Row title="This account holds">{microCcd(info.accountAvailableBalance)}</Row>
-                                    )}
                                     {!rules.recipients && (
                                         <p role="alert">
                                             {remote
@@ -1099,6 +1107,16 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 {jump('Turn on automatic payments', 'unlock', !pending)}
                             </>
                         )}
+                        {isLow && (
+                            <>
+                                <p>
+                                    {info.accountAvailableBalance.microCcdAmount
+                                        ? 'The agent’s account is almost empty. Each payment also needs CCD for the network fee.'
+                                        : 'The agent’s account is empty. It pays from its own account, not from yours.'}
+                                </p>
+                                {source && button('Add funds', () => fund(source, grant.payer), !pending)}
+                            </>
+                        )}
                         {pending && !paysItself && button(`Review ${amountText(pending)}`, () => show(pending), true)}
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
@@ -1152,6 +1170,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
                             {jump('Agent ID', 'identity')}
+                            {source && !isLow && button('Add funds', () => fund(source, grant.payer))}
                             {!remote && jump('Setup instructions', 'start')}
                             {jump('Revoke access', 'revoke')}
                         </div>

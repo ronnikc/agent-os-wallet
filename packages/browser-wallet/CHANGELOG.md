@@ -9,6 +9,11 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 -   Hold, receive and send USDC on Solana Devnet. The accounts come from the same recovery phrase, at the addresses that other Solana wallets show. The wallet warns before it sends to an address that never held USDC.
 -   Let an agent pay x402 services in USDC on Solana Devnet, within limits of its own. The service pays the network fee. The amount returns to the limits only if the payment expired and the final chain does not contain it.
 -   Link the agent's account on Solana to its Agent ID.
+-   **Add funds** leads from the agent's page to a prepared transfer to the agent's account. The page says when that account is empty.
+
+### Fixed
+
+-   The wallet no longer proposes an empty new account as the owner of an Agent ID. Your main account owns it, and the newest account pays. Both show their balance.
 
 ## 0.4.0
 
