@@ -26,7 +26,7 @@ const node = {
 };
 /** Base Sepolia. Everything but the USDC contract is a wrong address here. */
 const usdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
-const service = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
+const merchant = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
 const base = { balance: BigInt(0), used: new Set<string>(), final: 0, down: false };
 const answerBase = (method: string, params: { to: string; data: string }[] & string[]) => {
     const hex = (n: bigint | number) => `0x${n.toString(16)}`;
@@ -525,7 +525,7 @@ describe('automatic agent payments', () => {
             network: 'eip155:84532',
             asset: usdc,
             amount: '1000000',
-            payTo: service,
+            payTo: merchant,
             maxTimeoutSeconds: 300,
             extra: { name: 'USDC', version: '2' },
         };
@@ -573,7 +573,7 @@ describe('automatic agent payments', () => {
                 accepted: offer,
                 resource: { url: 'https://api.example/a' },
             });
-            expect(authorization).toMatchObject({ from: account.address, to: service, value: '1000000' });
+            expect(authorization).toMatchObject({ from: account.address, to: merchant, value: '1000000' });
             const lasts = Number(authorization.validBefore) - Date.now() / 1000;
             expect(lasts).toBeGreaterThan(280);
             expect(lasts).toBeLessThanOrEqual(300);
@@ -607,10 +607,9 @@ describe('automatic agent payments', () => {
             await ask({ action: 'stop' });
             // It claims that nothing was spent, and that every earlier payment was given back.
             app.rewrite((j) => {
-                Object.values(j.accounts as Record<string, Record<string, unknown>>).forEach(
-                    (books) => delete books['base:USDC']
-                );
-                j.orders = {};
+                const accounts = Object.values(j.accounts as Record<string, Record<string, unknown>>);
+                accounts.forEach((books) => Reflect.deleteProperty(books, 'base:USDC'));
+                Object.assign(j, { orders: {} });
             });
             await turnOn();
             expect(await answered(await order('three'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
@@ -667,13 +666,13 @@ describe('automatic agent payments', () => {
                 reason: 'insufficient_funds',
             });
             base.balance = BigInt(5000000);
-            const typo = service.replace('C7', 'c7');
+            const typo = merchant.replace('C7', 'c7');
             expect(await answered(await order('two', { payTo: typo }))).toMatchObject({ reason: 'unknown_recipient' });
             expect(await answered(await order('three', { payTo: usdc }))).toMatchObject({
                 reason: 'unknown_recipient',
             });
             await ask({ action: 'stop' });
-            await allowUsdc({ recipients: [service] });
+            await allowUsdc({ recipients: [merchant] });
             await turnOn();
             expect((await answered(await order('four'))).status).toBe('submitted');
             await expect(order('five', { payTo: owner })).rejects.toThrow('invalid_address');
@@ -683,7 +682,7 @@ describe('automatic agent payments', () => {
         });
 
         test('a limit for an account of another recovery phrase is refused', async () => {
-            await allowUsdc({}, service);
+            await allowUsdc({}, merchant);
             expect(await ask({ action: 'start', passcode })).toMatchObject({
                 active: false,
                 error: expect.stringContaining('not in this wallet'),
