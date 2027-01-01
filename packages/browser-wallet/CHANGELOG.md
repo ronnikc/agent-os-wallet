@@ -2,6 +2,13 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.5.1
+
+-   The wallet first asks where the agent runs: on the web or on this computer.
+-   Choosing another Agent ID now changes what the agent uses, also for a connected agent.
+-   The companion explains when an app blocks it in a sandbox.
+-   A warning when the agent would pay from the main account.
+
 ## 0.5.0
 
 ### Added

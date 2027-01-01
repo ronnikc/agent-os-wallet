@@ -47,6 +47,7 @@ import {
     mint,
     publishCard,
     registerKey,
+    prefer,
     saveId,
     setReference,
 } from '@popup/popupX/pages/AgentWallet/agentId';
@@ -243,6 +244,18 @@ describe('live Agent ID', () => {
                 },
             },
         });
+    });
+    it('moves the ID that the owner picked to the front, and keeps what was stored in the meantime', async () => {
+        const first = await start({ token: '1' });
+        await start({ token: '2' });
+        await saveId({ ...first, token: '1', linked: true });
+        await start({ token: '3' });
+        await prefer(first.key);
+        const all = await loadIds(officialRegistry.genesis);
+        expect(all.map((id) => id.token)).toEqual(['1', '3', '2']);
+        expect(all[0].linked).toBe(true);
+        await prefer('unknown');
+        expect(await loadIds(officialRegistry.genesis)).toEqual(all);
     });
 
     test('reads the token from real Mainnet and Testnet registrations', () => {

@@ -37,6 +37,10 @@ type Props = {
     registry: Registry;
     ids: AgentId[];
     change: (ids: AgentId[]) => void;
+    /** The ID that the connected agent uses. It is shown first. */
+    current?: string;
+    /** The owner looks at another finished Agent ID. */
+    select: (id: AgentId) => void;
     /** What the owner does next with a finished Agent ID. */
     next: (id: AgentId) => { text: string; go: () => Promise<void> | void } | undefined;
     skip?: () => void;
@@ -64,9 +68,12 @@ function useHoldings(client: ConcordiumGRPCClient, accounts: string[]) {
 }
 type CardChoice = 'sign' | 'own' | 'none';
 
-export default function Identity({ accounts, payer: paying, registry, ids, change, next, skip, create }: Props) {
+export default function Identity(props: Props) {
+    const { accounts, payer: paying, registry, ids, change, current, select, next, skip, create } = props;
     const client = useAtomValue(grpcClientAtom);
-    const [shown, show] = useState<string | undefined>(() => ids.find((id) => !isComplete(id))?.key ?? ids[0]?.key);
+    const [shown, show] = useState<string | undefined>(
+        () => (ids.find((id) => !isComplete(id)) ?? ids.find((id) => id.token && id.token === current) ?? ids[0])?.key
+    );
     const [form, setForm] = useState<'new' | 'existing' | undefined>(ids.length ? undefined : 'new');
     const [name, setName] = useState('');
     // The first account is the main one, and the newest is most likely the one that was made for the agent. Do not
@@ -249,6 +256,12 @@ export default function Identity({ accounts, payer: paying, registry, ids, chang
                         </button>
                     </>
                 )}
+                {owner === payer && accounts.length > 1 && (
+                    <p role="alert">
+                        The agent would then pay from your main account. Choose another account for it, and keep there
+                        only what it may spend.
+                    </p>
+                )}
                 {accounts.length < 2 && (
                     <>
                         <small>Your agent should pay from an account of its own, with only what it may spend.</small>
@@ -390,7 +403,14 @@ export default function Identity({ accounts, payer: paying, registry, ids, chang
             {ids.length > 1 && (
                 <label>
                     Agent
-                    <select value={id.key} onChange={(e) => show(e.target.value)}>
+                    <select
+                        value={id.key}
+                        onChange={(e) => {
+                            show(e.target.value);
+                            const picked = ids.find((i) => i.key === e.target.value);
+                            if (picked && isComplete(picked)) select(picked);
+                        }}
+                    >
                         {ids.map((i) => (
                             <option value={i.key} key={i.key}>
                                 {i.token ? `#${i.token} · ${i.name}` : `${i.name} (not finished)`}
@@ -430,6 +450,7 @@ export default function Identity({ accounts, payer: paying, registry, ids, chang
                     the new key on record for later. The account and payments still use the key of the chain.
                 </small>
             )}
+            {isComplete(id) && id.token === current && <small>Your connected agent uses this ID.</small>}
             {!isComplete(id) && !id.open && id.token && (
                 <small>The ID exists. This last step tells everyone which account pays for the agent.</small>
             )}

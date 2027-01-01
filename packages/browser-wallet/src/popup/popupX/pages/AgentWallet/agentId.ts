@@ -76,6 +76,13 @@ export async function saveId(id: AgentId) {
     await store(id.key, id);
     return id;
 }
+/** The first one in the list is the one that a new agent gets. Move the stored entry, because a copy can be outdated. */
+export const prefer = (key: string) =>
+    navigator.locks.request('agentWalletIdentity', async () => {
+        const all: AgentId[] = (await chrome.storage.local.get(storage))[storage] ?? [];
+        const first = all.filter((id) => id.key === key);
+        await chrome.storage.local.set({ [storage]: [...first, ...all.filter((id) => id.key !== key)] });
+    });
 export async function discard(id: AgentId) {
     if (id.token || id.open) throw new Error('This Agent ID is already on the chain.');
     await store(id.key);

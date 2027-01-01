@@ -91,7 +91,11 @@ const hints = {
     unsupported_asset: 'The owner has not set a limit for this. The owner can add it in the wallet with Edit limits.',
     recipient_blocked: 'The owner has not allowed this recipient.',
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
+    blocked_by_sandbox:
+        'Your app stopped this command in its sandbox. Ask the owner to let the same command run outside the sandbox. ' +
+        'The MCP tools of concordium-agent-wallet are not affected. If you see them, get_budget tells you whether the wallet is connected.',
 };
+const blocked = ['EPERM', 'EACCES', 'EROFS'];
 const windows = process.platform === 'win32';
 const home = os.homedir();
 const launcher = path.join(home, directory, windows ? 'agent-wallet.bat' : 'agent-wallet');
@@ -245,7 +249,7 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Agent OS Wallet companion',
-        server: { name: server, version: '0.5.0' },
+        server: { name: server, version: '0.5.1' },
         instructions:
             'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',
@@ -324,7 +328,9 @@ async function cli(source) {
     try {
         await (Object.hasOwn(commands, mode) ? commands[mode]() : main(mode, ...rest));
     } catch (e) {
-        console.error(/^[a-z_]{1,48}$/.test(e.message) ? e.message : 'companion_unavailable');
+        let code = blocked.includes(e.code) ? 'blocked_by_sandbox' : 'companion_unavailable';
+        if (/^[a-z_]{1,48}$/.test(e.message)) code = e.message;
+        console.error(code + (e.code ? ` (${e.code})` : '') + (hints[code] ? '\n' + hints[code] : ''));
         process.exitCode = 1;
     }
 }
