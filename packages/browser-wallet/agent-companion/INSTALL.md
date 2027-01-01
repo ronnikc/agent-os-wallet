@@ -63,6 +63,16 @@ The wallet also holds USDC on Base, XDC Network, Solana and NEAR. The accounts c
 
 To send USDC yourself you need a little of the coin of that network for the fee, such as ETH on Base. An agent does not need it. The wallet shows Mainnet or Testnet, never both, and follows the network you chose. Every USDC page says whether the money is real.
 
+## Move USDC to another network
+
+This works with test money only: Base Sepolia, XDC Apothem and Solana Devnet. Real USDC cannot be moved yet.
+
+1. Open USDC on the network you want to move from and select **Move**. You need a little of the coin of that network for the fee. On the other network you need nothing.
+2. Choose the network and the amount, at least 1 USDC. It always goes to your own address there.
+3. Check what arrives at least and what it costs: 0.5% for the wallet, plus the price of Circle for the delivery and the network fee. Then confirm.
+
+It usually arrives in less than a minute. You can close the wallet meanwhile. Your agents cannot move USDC.
+
 ## Let it pay by itself
 
 This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients or choose **Any account**, and confirm with your wallet passcode.
@@ -79,8 +89,10 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 ## What has been tested
 
-On public networks: an agent paid 0.01 test USDC several times on Base Sepolia, one of them to a shop on the internet, and twice each on Solana Devnet and NEAR Testnet. The USDC contracts on Base and XDC Network accepted a signature of the wallet in a trial run without sending money. Concordium payments and Agent IDs come from the Concordium Agent Wallet test build, which made real payments and minted Agent IDs on Testnet and Mainnet.
+On public networks: an agent paid 0.01 real USDC on Base, and 0.01 test USDC several times on Base Sepolia, one of them to a shop on the internet, and twice each on Solana Devnet and NEAR Testnet. The USDC contracts on Base and XDC Network accepted a signature of the wallet in a trial run without sending money. Concordium payments and Agent IDs come from the Concordium Agent Wallet test build, which made real payments and minted Agent IDs on Testnet and Mainnet.
 
 In Chromium on Linux against simulated networks: accounts, Agent IDs, payments on every network, automatic payments, several agents, the relay, and both wallets side by side.
 
-Not tested yet: a payment in real USDC, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Seven moves of test USDC between Base Sepolia, XDC Apothem and Solana Devnet arrived with the amount the wallet had shown, in every direction.
+
+Not tested yet: real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
