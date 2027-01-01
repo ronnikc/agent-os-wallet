@@ -81,6 +81,9 @@ export const paysAutomatically = () => Boolean(session);
 
 /** An open port keeps this worker alive and avoids a new process for every question. */
 function createTransport() {
+    // Chrome gives a permission only to a worker that starts after the owner allowed it.
+    if (!chrome.runtime.connectNative)
+        throw new Error('Chrome is still applying the new permission. Close the wallet for a minute, then try again.');
     let port: chrome.runtime.Port | undefined;
     let waiting:
         | { resolve: (reply: { result?: unknown; error?: string }) => void; reject: (e: Error) => void }
