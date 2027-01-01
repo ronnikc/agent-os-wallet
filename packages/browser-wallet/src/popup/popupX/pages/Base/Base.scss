@@ -1,0 +1,93 @@
+.base-x {
+    .page__main {
+        display: flex;
+        flex-direction: column;
+        gap: rem(12px);
+    }
+
+    &__roles {
+        display: flex;
+        padding: rem(4px);
+        border-radius: $semantic-radius-m;
+        background: $semantic-surface-primary-a10;
+
+        button {
+            flex: 1;
+            padding: rem(8px);
+            border: 0;
+            border-radius: $semantic-radius-s;
+            background: transparent;
+            color: $semantic-content-secondary-hover;
+            font: inherit;
+            font-size: rem(14px);
+            cursor: pointer;
+
+            &[aria-selected='true'] {
+                background: $semantic-surface-primary-a10;
+                color: $semantic-content-primary;
+            }
+        }
+    }
+
+    &__actions {
+        display: flex;
+        gap: rem(4px);
+    }
+
+    &__receive {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: rem(12px);
+        padding: rem(20px);
+        text-align: center;
+
+        .text__main,
+        .capture__main_small {
+            color: $color-black;
+            overflow-wrap: anywhere;
+        }
+
+        .qr-card {
+            width: rem(180px);
+            height: rem(180px);
+            background-color: transparent;
+        }
+    }
+
+    &__form {
+        display: flex;
+        flex-direction: column;
+        gap: rem(12px);
+
+        .button__secondary {
+            background: $semantic-surface-primary-a10;
+
+            .capture__additional_small {
+                color: $semantic-content-primary;
+            }
+        }
+    }
+
+    &__review {
+        margin-bottom: rem(12px);
+
+        .row.details {
+            overflow-wrap: anywhere;
+        }
+    }
+
+    &__transfer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: rem(12px);
+        color: inherit;
+        text-decoration: none;
+
+        span {
+            display: flex;
+            flex-direction: column;
+        }
+    }
+}

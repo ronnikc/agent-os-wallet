@@ -103,6 +103,9 @@ export const relativeRoutes = {
         receive: {
             path: 'receive',
         },
+        base: {
+            path: 'base',
+        },
         onramp: {
             path: 'onramp',
         },

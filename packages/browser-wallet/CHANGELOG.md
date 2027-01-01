@@ -2,6 +2,16 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## Unreleased
+
+### Added
+
+-   Hold, receive and send USDC on Base Sepolia, the test network of Base. Your account and the account of your agent come from the same recovery phrase. Only Circle's own USDC contract is used.
+
+### Fixed
+
+-   The globe opens the connected sites. It opened the account list, which the account name below it opens as well.
+
 ## 0.1.0
 
 ### Added

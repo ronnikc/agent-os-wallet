@@ -30,15 +30,17 @@ import Gear from '@assets/svgX/UiKit/Interface/settings-gear-cog.svg';
 import Shield from '@assets/svgX/UiKit/Interface/shield-square-crypto.svg';
 import RestoreSeed from '@assets/svgX/UiKit/Interface/restore-seed-phrase.svg';
 import WalletCoin from '@assets/svgX/UiKit/Interface/wallet-coin.svg';
+import Usdc from '@assets/svgX/usdc.svg';
 import Dot from '@assets/svgX/dot.svg';
 import Info from '@assets/svgX/info.svg';
 import Pause from '@assets/svgX/pause.svg';
 import Close from '@assets/svgX/UiKit/Interface/circled-x-cross-close.svg';
 import Tooltip from '@popup/popupX/shared/Tooltip';
 import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from '@popup/store/account';
-import { hasBeenSavedSeedAtom } from '@popup/store/settings';
+import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
+import { baseNetwork } from '@shared/evm/base';
 import { tokenQuery } from '../TokenDetails/selection';
 
 /** Hook loading every fungible token added to the account. */
@@ -318,6 +320,7 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
     const accountInfo = useAccountInfo(credential);
     const tokens = useAccountFungibleTokens(credential);
     const isSuspended = useSuspendedStatus(accountInfo);
+    const base = baseNetwork(useAtomValue(networkConfigurationAtom).genesisHash);
 
     useAutoAddPlt(accountInfo);
 
@@ -354,6 +357,14 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                         balanceBase={accountInfo.accountAmount.microCcdAmount}
                         microCcdPerEur={microCcdPerEur}
                     />
+                    {base && (
+                        <TokenItem
+                            onClick={() => nav(absoluteRoutes.home.base.path)}
+                            thumbnail={<Usdc />}
+                            symbol="USDC"
+                            balance={base.name}
+                        />
+                    )}
                     {tokens.map((token) => (
                         <TokenItem
                             onClick={() =>
