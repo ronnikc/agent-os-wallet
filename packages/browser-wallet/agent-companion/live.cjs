@@ -253,7 +253,7 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Agent OS Wallet companion',
-        server: { name: server, version: '0.7.0' },
+        server: { name: server, version: '0.8.0' },
         instructions:
             'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',

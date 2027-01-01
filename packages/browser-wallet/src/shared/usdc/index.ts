@@ -1,6 +1,6 @@
 // eslint-disable-next-line import/extensions
 import { sha256 } from '@noble/hashes/sha2.js';
-import { testnet } from '@shared/constants/networkConfiguration';
+import { mainnet, testnet } from '@shared/constants/networkConfiguration';
 import { deriveEvmAccount } from '@shared/evm/signing';
 import { deriveSolanaAccount } from '@shared/solana/wire';
 import { deriveNearAccount } from '@shared/near/wire';
@@ -17,7 +17,7 @@ import {
     SolanaNetwork,
 } from './network';
 import type { UsdcAsset, UsdcNetwork } from './network';
-import * as solana from './solana';
+import * as onSolana from './solana';
 
 export { USDC_DECIMALS } from './network';
 export type {
@@ -41,6 +41,7 @@ export const baseSepolia: EvmNetwork = {
     chainId: 84532,
     coin: 'ETH',
     coinDecimals: 18,
+    test: true,
     layerTwo: true,
     rpc: 'https://sepolia.base.org',
     explorer: 'https://sepolia.basescan.org',
@@ -54,6 +55,7 @@ export const xdcApothem: EvmNetwork = {
     chainId: 51,
     coin: 'XDC',
     coinDecimals: 18,
+    test: true,
     layerTwo: false,
     rpc: 'https://rpc.apothem.network',
     explorer: 'https://testnet.xdcscan.com',
@@ -66,6 +68,7 @@ export const solanaDevnet: SolanaNetwork = {
     name: 'Solana Devnet',
     coin: 'SOL',
     coinDecimals: 9,
+    test: true,
     rpc: 'https://api.devnet.solana.com',
     explorer: 'https://explorer.solana.com',
     explorerSuffix: '?cluster=devnet',
@@ -78,16 +81,66 @@ export const nearTestnet: NearNetwork = {
     name: 'NEAR Testnet',
     coin: 'NEAR',
     coinDecimals: 24,
+    test: true,
     rpc: 'https://rpc.testnet.fastnear.com',
     archive: 'https://archival-rpc.testnet.fastnear.com',
     explorer: 'https://testnet.nearblocks.io',
     explorerTx: 'txns',
     contract: '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af',
 };
+export const base: EvmNetwork = {
+    ...baseSepolia,
+    id: 'eip155:8453',
+    name: 'Base',
+    chainId: 8453,
+    test: false,
+    rpc: 'https://mainnet.base.org',
+    backup: 'https://base-rpc.publicnode.com',
+    explorer: 'https://basescan.org',
+    // This contract signs with another name than the one on the test network.
+    usdc: { name: 'USD Coin', version: '2', chainId: 8453, contract: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+};
+export const xdc: EvmNetwork = {
+    ...xdcApothem,
+    id: 'eip155:50',
+    name: 'XDC Network',
+    chainId: 50,
+    test: false,
+    rpc: 'https://xdc.drpc.org',
+    backup: 'https://rpc.ankr.com/xdc',
+    explorer: 'https://xdcscan.com',
+    usdc: { name: 'USDC', version: '2', chainId: 50, contract: '0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1' },
+};
+export const solana: SolanaNetwork = {
+    kind: 'solana',
+    asset: 'sol:USDC',
+    id: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    name: 'Solana',
+    coin: 'SOL',
+    coinDecimals: 9,
+    test: false,
+    rpc: 'https://solana-rpc.publicnode.com',
+    explorer: 'https://explorer.solana.com',
+    mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+};
+export const nearMainnet: NearNetwork = {
+    ...nearTestnet,
+    id: 'near:mainnet',
+    name: 'NEAR',
+    test: false,
+    rpc: 'https://rpc.mainnet.fastnear.com',
+    archive: 'https://archival-rpc.mainnet.fastnear.com',
+    explorer: 'https://nearblocks.io',
+    contract: '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
+};
 const testNetworks: UsdcNetwork[] = [baseSepolia, xdcApothem, solanaDevnet, nearTestnet];
+const realNetworks: UsdcNetwork[] = [base, xdc, solana, nearMainnet];
 const none: UsdcNetwork[] = [];
-/** The networks with USDC next to a Concordium network. Mainnet follows after the tests. Always the same list object. */
-export const usdcNetworks = (genesisHash?: string) => (genesisHash === testnet.genesisHash ? testNetworks : none);
+/** The networks with USDC next to a Concordium network. Always the same list object. */
+export const usdcNetworks = (genesisHash?: string) => {
+    if (genesisHash === mainnet.genesisHash) return realNetworks;
+    return genesisHash === testnet.genesisHash ? testNetworks : none;
+};
 export const isUsdcAsset = (asset: string): asset is UsdcAsset => testNetworks.some((n) => n.asset === asset);
 export const chainLink = (network: UsdcNetwork, kind: 'tx' | 'address', value: string) =>
     `${network.explorer}/${(kind === 'tx' && network.explorerTx) || kind}/${value}${network.explorerSuffix ?? ''}`;
@@ -115,22 +168,22 @@ export const deriveAccount = ({ kind }: Pick<UsdcNetwork, 'kind'>, seed: string,
 
 export function getBalance(network: UsdcNetwork, address: string): Promise<Balance> {
     if (network.kind === 'near') return near.getBalance(network, address);
-    return network.kind === 'solana' ? solana.getBalance(network, address) : evm.getBalance(network, address);
+    return network.kind === 'solana' ? onSolana.getBalance(network, address) : evm.getBalance(network, address);
 }
 /** Everything that has to hold before the owner can confirm a transfer of USDC. */
 export function prepareTransfer(network: UsdcNetwork, from: string, to: string, amount: bigint) {
     if (network.kind === 'near') return near.prepareTransfer(network, from, to, amount);
     return network.kind === 'solana'
-        ? solana.prepareTransfer(network, from, to, amount)
+        ? onSolana.prepareTransfer(network, from, to, amount)
         : evm.prepareTransfer(network, from, to, amount);
 }
 function broadcast(network: UsdcNetwork, sent: SentTransfer): Promise<unknown> {
     if (network.kind === 'near') return near.broadcast(network, sent);
-    return network.kind === 'solana' ? solana.broadcast(network, sent.raw) : evm.broadcast(network, sent.raw);
+    return network.kind === 'solana' ? onSolana.broadcast(network, sent.raw) : evm.broadcast(network, sent.raw);
 }
 function follow(network: UsdcNetwork, sent: SentTransfer) {
     if (network.kind === 'near') return near.follow(network, sent);
-    return network.kind === 'solana' ? solana.follow(network, sent) : evm.follow(network, sent);
+    return network.kind === 'solana' ? onSolana.follow(network, sent) : evm.follow(network, sent);
 }
 
 const storage = 'baseTransfersV1';

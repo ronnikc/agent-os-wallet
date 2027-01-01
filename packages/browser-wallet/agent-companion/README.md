@@ -2,7 +2,7 @@
 
 The companion connects an AI agent on your computer to the Agent OS Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, or let the wallet pay automatically within limits you set. Only the wallet signs. There are two separate programs:
 
--   `live.cjs` makes **real payments** in CCD and protocol-level tokens on Mainnet or Testnet. It is available in every build.
+-   `live.cjs` makes **real payments** in CCD, protocol-level tokens and USDC on Mainnet or Testnet. It is available in every build.
 -   `local.cjs` is an offline simulation for reviewers, in development builds on Testnet only. See [Local Agent Wallet review](#local-agent-wallet-review).
 
 They use different directories, native hosts and journals. Simulated and real spending never mix.
@@ -27,7 +27,7 @@ An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows pub
 2.  **Mint the Agent ID.** The registry stores the address and the SHA-256 of the card, so a changed card can be noticed by everyone.
 3.  **Let the account pay for this agent.** The paying account signs a message for the registry and the owner account sends it. This step is left out if both are the same account.
 
-**Link this account** appears once each for Base, XDC and Solana below a finished Agent ID, on Concordium Testnet for now. Accounts on NEAR cannot be linked yet, because the key registry has no agreed form for their keys. It records in public that the agent's account on that network belongs to the owner account. Nothing is linked before the owner confirms it.
+**Link this account** appears once each for Base, XDC and Solana below a finished Agent ID. Accounts on NEAR cannot be linked yet, because the key registry has no agreed form for their keys. It records in public that the agent's account on that network belongs to the owner account. Nothing is linked before the owner confirms it.
 
 1.  **Register the account.** Its key signs a readable text, and the owner account stores it in the key registry (CIS-8, `<12801,0>` on Testnet and `<10081,0>` on Mainnet).
 2.  **Add it to the Agent ID.** The Agent ID refers to that key. One account can belong to one Agent ID. An Agent ID can refer to one key, so an account on a second network needs only step 1.

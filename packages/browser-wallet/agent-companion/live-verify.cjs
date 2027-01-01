@@ -362,7 +362,8 @@ async function main() {
     assert.equal((await budget()).networkFee, undefined);
     await assert.rejects(agent('fees', { values: { CCD: '1' } }));
     await assert.rejects(report({ CCD: '1' }, 'x'), /unpaired/);
-    for (const bad of [{ CCD: '-1' }, { CCD: 1 }, { OTHER: '1' }, { constructor: '1' }]) await assert.rejects(report(bad));
+    for (const bad of [{ CCD: '-1' }, { CCD: 1 }, { OTHER: '1' }, { constructor: '1' }])
+        await assert.rejects(report(bad));
     assert.equal((await budget()).networkFee, undefined);
     const untouched = disk;
     await report({ CCD: '2500000', EURX: '4000000' });
@@ -391,13 +392,30 @@ async function main() {
     await wallet('lock');
     assert.equal((await watch()).paused, true);
     assert.match(await mode(), /are off now/);
-    await usdcRules();
+    await usdcRules(usdcOn.testnet, usdcOn.mainnet);
+    await usdcRules(usdcOn.mainnet, usdcOn.testnet);
     console.log('live policy ok');
     await processes();
 }
 
+const usdcOn = {
+    testnet: {
+        genesis: '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796',
+        base: ['eip155:84532', '0x036CbD53842c5426634e7929541eC2318f3dCF7e', 'USDC'],
+        xdc: ['eip155:51', '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4'],
+        sol: ['solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU'],
+        near: ['near:testnet', '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af'],
+    },
+    mainnet: {
+        genesis: '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478',
+        base: ['eip155:8453', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 'USD Coin'],
+        xdc: ['eip155:50', '0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1'],
+        sol: ['solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'],
+        near: ['near:mainnet', '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'],
+    },
+};
 /** USDC on Base and XDC. The agent passes on the price of an x402 shop and gets a signed payment back. */
-async function usdcRules() {
+async function usdcRules(here, other) {
     let time = Date.parse('2026-01-01T12:00:00Z');
     let disk = null;
     const open = () =>
@@ -415,12 +433,12 @@ async function usdcRules() {
     const limits = { decimals: 6, per: '1000000', daily: '1500000', total: '2000000', count: 9 };
     const offer = {
         scheme: 'exact',
-        network: 'eip155:84532',
-        asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+        network: here.base[0],
+        asset: here.base[1],
         amount: '1000000',
         payTo,
         maxTimeoutSeconds: 300,
-        extra: { name: 'USDC', version: '2' },
+        extra: { name: here.base[2], version: '2' },
     };
     const header = (accepts, change = {}) =>
         Buffer.from(
@@ -441,13 +459,13 @@ async function usdcRules() {
         wallet('configure', {
             profile: {
                 ...profile,
+                network: here.genesis,
                 base,
                 rules: { assets: { 'base:USDC': limits }, recipients: null, expires: 0, ...rules },
                 ...change,
             },
         });
-    const mainnet = '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478';
-    await assert.rejects(allow({ network: mainnet }), /unsupported_asset/);
+    await assert.rejects(allow({ network: 'ab'.repeat(32) }), /unsupported|invalid/);
     await assert.rejects(allow({ base: undefined }), /unsupported_asset/);
     await assert.rejects(allow({ base: '0x1' }), /invalid_address/);
     await assert.rejects(allow({}, { assets: { 'base:USDC': { ...limits, decimals: 18 } } }), /invalid_decimals/);
@@ -457,18 +475,18 @@ async function usdcRules() {
     await assert.rejects(buy('u0'), /unsupported_asset/);
     await allow();
     const [asset] = (await agent('get_budget')).assets;
-    assert.deepEqual([asset.network, asset.payer, asset.tool], ['eip155:84532', base, 'pay_x402']);
+    assert.deepEqual([asset.network, asset.payer, asset.tool], [here.base[0], base, 'pay_x402']);
 
     // Only the official contract on the chosen network, described as Circle describes it.
     for (const change of [
-        { asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7f' },
-        { asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
-        { network: 'eip155:8453' },
+        { asset: `${here.base[1].slice(0, -1)}0` },
+        { asset: other.base[1] },
+        { network: other.base[0] },
         { network: 'base-sepolia' },
         { scheme: 'upto' },
-        { extra: { name: 'USD Coin', version: '2' } },
-        { extra: { name: 'USDC', version: '1' } },
-        { extra: { name: 'USDC', version: '2', assetTransferMethod: 'permit2' } },
+        { extra: { name: other.base[2], version: '2' } },
+        { extra: { name: here.base[2], version: '1' } },
+        { extra: { name: here.base[2], version: '2', assetTransferMethod: 'permit2' } },
         { extra: undefined },
     ])
         await assert.rejects(buy('bad', change), /unsupported_offer/);
@@ -510,7 +528,7 @@ async function usdcRules() {
     const u1 = await agent('pay_x402', args);
     assert.equal((await agent('pay_x402', args)).id, u1.id);
     await assert.rejects(buy('u1', { amount: '999999' }), /order_conflict/);
-    assert.deepEqual([u1.status, u1.network, u1.asset], ['pending', 'eip155:84532', 'base:USDC']);
+    assert.deepEqual([u1.status, u1.network, u1.asset], ['pending', here.base[0], 'base:USDC']);
     const parallel = await Promise.allSettled([buy('u2'), buy('u3')]);
     assert(parallel.every((r) => r.status === 'rejected' && r.reason.message === 'review_pending'));
 
@@ -551,14 +569,19 @@ async function usdcRules() {
     await agent('cancel_proposal', { id: u8.id });
 
     // USDC on XDC has its own limits. Without them an offer there is not taken, also next to one on Base.
-    const xdc = { ...offer, network: 'eip155:51', asset: '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4' };
+    const xdc = { ...offer, network: here.xdc[0], asset: here.xdc[1], extra: { name: 'USDC', version: '2' } };
     await assert.rejects(buy('x0', xdc), /unsupported_offer/);
     await allow({}, { assets: { 'xdc:USDC': limits } });
     await assert.rejects(buy('x0'), /unsupported_offer/);
-    for (const change of [{ network: 'eip155:50' }, { asset: offer.asset }, { network: offer.network }])
+    for (const change of [
+        { network: other.xdc[0] },
+        { asset: other.xdc[1] },
+        { asset: offer.asset },
+        { network: offer.network },
+    ])
         await assert.rejects(buy('x0', { ...xdc, ...change }), /unsupported_offer/);
     const x1 = await agent('pay_x402', { order: 'x1', payment_required: header([offer, xdc]) });
-    assert.deepEqual([x1.network, x1.asset], ['eip155:51', 'xdc:USDC']);
+    assert.deepEqual([x1.network, x1.asset], [here.xdc[0], 'xdc:USDC']);
     await wallet('claim', { id: x1.id, fee: '0' });
     const { books } = await wallet('status', {});
     assert.equal(books['xdc:USDC'].spent, '1000000');
@@ -581,13 +604,13 @@ async function usdcRules() {
     await assert.rejects(agent('pay_x402', { order: 'x3', payment_required: both(undefined) }), /invalid_offer/);
 
     // USDC on Solana has an account of its own. The service pays the network fee, so it has to name who does.
-    const mint = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+    const [onSol, mint] = here.sol;
     const sol = 'AqynRZwvVqUPRwRJXvm6odUb3t93fDjnWe3p6BeuUFxD';
     const seller = 'CqMbRgMuEhQi9BUS8xP44Wk5nENm48FqJnfjEi4eNb1k';
     const feePayer = 'CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5';
     const onSolana = {
         scheme: 'exact',
-        network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+        network: onSol,
         asset: mint,
         amount: '400000',
         payTo: seller,
@@ -602,9 +625,9 @@ async function usdcRules() {
     await allow({ sol, base: undefined }, { assets, recipients: [shop, seller] });
     await assert.rejects(buy('s0'), /unsupported_offer/);
     for (const change of [
-        { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' },
+        { network: other.sol[0] },
         { asset: mint.toLowerCase() },
-        { asset: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+        { asset: other.sol[1] },
         { scheme: 'upto' },
     ])
         await assert.rejects(buy('s0', { ...onSolana, ...change }), /unsupported_offer/);
@@ -625,7 +648,9 @@ async function usdcRules() {
         await assert.rejects(buy('s0', { ...onSolana, payTo: to }), /invalid_address/);
     await assert.rejects(buy('s0', { ...onSolana, payTo: feePayer }), /recipient_blocked/);
     await assert.rejects(buy('s0', { ...onSolana, amount: '1000001' }), /over_limit/);
-    const s1 = await buy('s1', { ...onSolana, extra: { ...onSolana.extra, memo: 'order 7' } });
+    // Shops may add hints for building the transaction. The wallet asks the network itself.
+    const hints = { recentBlockhash: mint, lastValidBlockHeight: '291470237' };
+    const s1 = await buy('s1', { ...onSolana, extra: { ...onSolana.extra, memo: 'order 7', ...hints } });
     assert.deepEqual([s1.network, s1.asset], [onSolana.network, 'sol:USDC']);
     const [held] = (await agent('get_budget')).assets;
     assert.deepEqual([held.network, held.payer, held.tool], [onSolana.network, sol, 'pay_x402']);
@@ -641,8 +666,8 @@ async function usdcRules() {
     const near = 'ab'.repeat(32);
     const onNear = {
         scheme: 'exact',
-        network: 'near:testnet',
-        asset: '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af',
+        network: here.near[0],
+        asset: here.near[1],
         amount: '400000',
         payTo: 'shop.testnet',
         maxTimeoutSeconds: 60,
@@ -655,8 +680,8 @@ async function usdcRules() {
     await allow({ near, sol: undefined }, nearRules);
     await assert.rejects(buy('n0', onSolana), /unsupported_offer/);
     for (const change of [
-        { network: 'near:mainnet' },
-        { asset: '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1' },
+        { network: other.near[0] },
+        { asset: other.near[1] },
         { asset: onNear.asset.toUpperCase() },
         { scheme: 'upto' },
     ])

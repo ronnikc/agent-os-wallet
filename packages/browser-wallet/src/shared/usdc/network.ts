@@ -11,7 +11,11 @@ type Common = {
     /** What the network fee of a normal transfer is paid in. */
     coin: 'ETH' | 'XDC' | 'SOL' | 'NEAR';
     coinDecimals: number;
+    /** Whether the money there has no value. */
+    test: boolean;
     rpc: string;
+    /** A server of another operator, for when the first one is down or limits its visitors. */
+    backup?: string;
     explorer: string;
     /** What the explorer calls a transaction, if not `tx`. */
     explorerTx?: string;
@@ -79,31 +83,39 @@ export class NetworkError extends Error {
         super(message);
     }
 }
+type Reply<T> = { result?: T; error?: { message?: string } };
+async function ask<T>(url: string, method: string, params: unknown): Promise<Reply<T>> {
+    const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(15000),
+    });
+    return response.json();
+}
+/** Free servers limit their visitors. That is no answer, unlike a refusal of the network itself. */
+const isBusy = ({ error }: Reply<unknown>) =>
+    /(rate|request|usage|plan).{0,20}limit|too many requests|access forbidden|can't route your request/i.test(
+        String(error?.message ?? '')
+    );
+/** Ask the server of a network. Repeating a request never pays twice, because a signed transaction counts once. */
 export async function rpc<T>(
-    { name, rpc: url }: Pick<UsdcNetwork, 'name' | 'rpc'>,
+    { name, rpc: first, backup }: Pick<UsdcNetwork, 'name' | 'rpc' | 'backup'>,
     method: string,
     params: unknown
 ): Promise<T> {
-    let reply: { result?: T; error?: { message?: string } };
-    try {
-        const response = await fetch(url, {
-            method: 'POST',
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
-            cache: 'no-store',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-            signal: AbortSignal.timeout(15000),
-        });
-        reply = await response.json();
-    } catch {
-        throw new NetworkError(`${name} cannot be reached. Try again in a moment.`);
-    }
-    if (reply?.error)
+    let reply: Reply<T> | undefined = await ask<T>(first, method, params).catch(() => undefined);
+    if (backup && (!reply || isBusy(reply))) reply = await ask<T>(backup, method, params).catch(() => reply);
+    if (!reply) throw new NetworkError(`${name} cannot be reached. Try again in a moment.`);
+    if (isBusy(reply)) throw new NetworkError(`The servers of ${name} are busy. Try again in a minute.`);
+    if (reply.error)
         throw new NetworkError(
             String(reply.error.message ?? 'The request was refused.').slice(0, 200),
             JSON.stringify(reply.error)
         );
-    if (reply?.result === undefined) throw new NetworkError(`${name} gave no answer. Try again in a moment.`);
+    if (reply.result === undefined) throw new NetworkError(`${name} gave no answer. Try again in a moment.`);
     return reply.result;
 }

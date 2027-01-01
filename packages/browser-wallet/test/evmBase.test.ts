@@ -2,17 +2,22 @@
  * @jest-environment node
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { readFileSync } from 'fs';
 import { mainnet, testnet } from '../src/shared/constants/networkConfiguration';
 import {
+    base,
     baseSepolia,
     followTransfers,
     getBalance,
     loadTransfers,
     prepareTransfer,
     sendTransfer,
+    nearMainnet,
     nearTestnet,
+    solana,
     solanaDevnet,
     usdcNetworks,
+    xdc,
     xdcApothem,
 } from '../src/shared/usdc';
 import { deriveEvmAccount } from '../src/shared/evm/signing';
@@ -55,7 +60,8 @@ function answer(method: string, params: any[]): unknown {
         case 'eth_getBalance':
             return hex(chain.eth);
         case 'eth_getTransactionCount':
-            return hex(chain.nonce);
+            // A server that is ahead of the others cannot make a transfer look lost.
+            return hex(params[1] === 'latest' ? 99 : chain.nonce);
         case 'eth_maxPriorityFeePerGas':
             return hex(1_000_000);
         case 'eth_getBlockByNumber':
@@ -106,10 +112,67 @@ beforeEach(() => {
 
 const prepare = (to = shop, amount = 1_000_000n) => prepareTransfer(baseSepolia, owner.address, to, amount);
 
-test('USDC is offered on test networks only, until the Mainnet test', () => {
+test('real USDC is only next to Mainnet, and test USDC only next to Testnet', () => {
     expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem, solanaDevnet, nearTestnet]);
-    expect(usdcNetworks(mainnet.genesisHash)).toEqual([]);
+    expect(usdcNetworks(mainnet.genesisHash)).toEqual([base, xdc, solana, nearMainnet]);
+    const both = [testnet, mainnet].map(({ genesisHash }) => usdcNetworks(genesisHash));
+    expect(both.map((list) => list.map(({ test: isTest }) => isTest))).toEqual([
+        Array(4).fill(true),
+        Array(4).fill(false),
+    ]);
+    // Every limit keeps its name, but nothing else is shared that decides where money goes.
+    expect(both[0].map(({ asset }) => asset)).toEqual(both[1].map(({ asset }) => asset));
+    both[0].forEach((network, i) => {
+        const places = (n: typeof network) => [n.id, n.rpc, n.kind === 'evm' ? n.usdc.contract : '', n.name];
+        places(network).forEach((place) => place && expect(JSON.stringify(both[1][i])).not.toContain(`"${place}"`));
+    });
     expect(usdcNetworks(undefined)).toEqual([]);
+});
+
+test('the companion counts the same contracts as the wallet', () => {
+    const source = readFileSync('agent-companion/live-policy.cjs', 'utf8');
+    [testnet, mainnet].forEach(({ genesisHash }) =>
+        usdcNetworks(genesisHash).forEach((network) => {
+            const part = source.slice(source.indexOf(`        '${network.asset}': {\n            id: '${network.id}'`));
+            expect(source).toContain(`id: '${network.id}'`);
+            const { contract, name } = network.kind === 'evm' ? network.usdc : { contract: '', name: '' };
+            const place = { evm: contract.toLowerCase(), solana: '', near: '' }[network.kind];
+            const own = network.kind === 'solana' ? network.mint : place || (network as typeof nearMainnet).contract;
+            const entry = part.slice(0, part.indexOf('},'));
+            expect(entry).toContain(`'${own}'`);
+            if (name) expect(entry).toContain(`name: '${name}'`);
+        })
+    );
+});
+
+test('a second server answers when the first one is down or limits its visitors, and only then', async () => {
+    chain.id = 8453;
+    const calls: string[] = [];
+    const good = { result: '0x5' };
+    let first: () => unknown = () => good;
+    globalThis.fetch = jest.fn(async (url) => {
+        calls.push(String(url));
+        return { json: async () => (url === base.rpc ? first() : good) } as Response;
+    });
+    const read = () => getBalance(base, owner.address);
+    expect(await read()).toEqual({ usdc: 5n, coin: 5n });
+    expect(calls).not.toContain(base.backup);
+    first = () => {
+        throw new Error('not JSON');
+    };
+    expect(await read()).toEqual({ usdc: 5n, coin: 5n });
+    first = () => ({ error: { code: -32005, message: 'call rate limit exhausted' } });
+    expect(await read()).toEqual({ usdc: 5n, coin: 5n });
+    // A refusal by the network is an answer.
+    calls.length = 0;
+    first = () => ({ error: { code: 3, message: 'execution reverted' } });
+    await expect(read()).rejects.toThrow('execution reverted');
+    expect(calls).not.toContain(base.backup);
+    // Nobody is left to ask.
+    globalThis.fetch = jest.fn(
+        async () => ({ json: async () => ({ error: { message: 'rate limited' } }) } as Response)
+    );
+    await expect(read()).rejects.toThrow('are busy');
 });
 
 test('on XDC the fee is in XDC, and an address may start with xdc', async () => {
