@@ -1770,6 +1770,7 @@ function AgentList({ agents, accounts, close, open }: ListProps) {
         grant?.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
     const isActive = (grant?: LiveGrant | null) =>
         Boolean(grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now()));
+    const onChain = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${assetTitle(network.genesisHash, o.asset)}`;
     function text(agent: Connection) {
         if (!states[agent.id]) return 'Checking…';
         const { state, session } = states[agent.id];
@@ -1778,8 +1779,14 @@ function AgentList({ agents, accounts, close, open }: ListProps) {
         if (!isHere(agent)) return 'On another network';
         if (!isActive(state.grant)) return 'Paused';
         if (session?.active) return 'Pays automatically';
-        if (pending) return `Asks for ${amountText(pending)}`;
+        if (pending) return `Asks for ${onChain(pending)}`;
         return state.grant.rules.automatic ? 'Automatic payments are off' : 'You approve each payment';
+    }
+    function lastPaid(agent: Connection) {
+        const paid = (isHere(agent) ? states[agent.id]?.state?.orders ?? [] : []).filter(
+            (o) => o.status === 'finalized'
+        );
+        return paid.reduce<LiveOrder | undefined>((a, b) => (a && a.created > b.created ? a : b), undefined);
     }
     const off = agents.filter((agent) => {
         const { state, session } = states[agent.id] ?? {};
@@ -1802,13 +1809,17 @@ function AgentList({ agents, accounts, close, open }: ListProps) {
                 </button>
             </div>
             <h2 id="aw-heading">{views.agents}</h2>
-            {agents.map((agent) => (
-                <button type="button" className="aw-choice" key={agent.id} onClick={() => open(agent.id)}>
-                    <strong>{agent.grant?.name}</strong>
-                    <small>{text(agent)}</small>
-                    <small>Pays from {short(agent.grant?.payer ?? '')}</small>
-                </button>
-            ))}
+            {agents.map((agent) => {
+                const paid = lastPaid(agent);
+                return (
+                    <button type="button" className="aw-choice" key={agent.id} onClick={() => open(agent.id)}>
+                        <strong>{agent.grant?.name}</strong>
+                        <small>{text(agent)}</small>
+                        {paid && <small>Last paid {onChain(paid)}</small>}
+                        <small>Pays from {short(agent.grant?.payer ?? '')}</small>
+                    </button>
+                );
+            })}
             {off.length > 0 && (
                 <>
                     <label>
