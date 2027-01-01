@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { generatePath, useLocation, useNavigate } from 'react-router-dom';
 import { credentialsAtom, selectedCredentialAtom } from '@popup/store/account';
 import { networkConfigurationAtom } from '@popup/store/settings';
 import { mainnet, testnet } from '@shared/constants/networkConfiguration';
@@ -64,6 +64,11 @@ export default function AgentEntry() {
                     resume={resume}
                     create={create}
                     fund={(from, to) => navigate(sendFundsRoute(AccountAddress.fromBase58(from)), { state: { to } })}
+                    receive={(asset, to) =>
+                        navigate(generatePath(absoluteRoutes.home.usdc.path, { chain: asset.split(':')[0] }), {
+                            state: { receive: to },
+                        })
+                    }
                     review={canReview ? () => setOpen('review') : undefined}
                 />
             )}

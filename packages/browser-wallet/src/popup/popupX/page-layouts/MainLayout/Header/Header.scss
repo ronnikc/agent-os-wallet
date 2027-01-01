@@ -690,6 +690,25 @@ dialog.aw {
         }
     }
 
+    .aw-token {
+        padding: 6px;
+
+        .aw-grid {
+            padding: 0 9px 9px;
+        }
+
+        button.aw-row {
+            background: none;
+            width: 100%;
+
+            small {
+                color: #83eccf;
+                font-weight: 400;
+                white-space: nowrap;
+            }
+        }
+    }
+
     button.aw-choice:hover {
         background: #1f433c;
     }

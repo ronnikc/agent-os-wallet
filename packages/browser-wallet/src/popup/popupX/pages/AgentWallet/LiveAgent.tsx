@@ -68,6 +68,7 @@ const views = {
     cloud: 'Agent in a browser tab or on a phone',
     limits: 'Spending limits',
     confirm: 'Permissions',
+    funds: 'Money for your agent',
     home: 'Agent wallet',
     review: 'Approve payment',
     receipt: 'Payment details',
@@ -389,6 +390,8 @@ type Props = {
     create: () => void;
     /** Open the page of the wallet that sends CCD from one account of the owner to the other. */
     fund: (from: string, to: string) => void;
+    /** Opens the page that shows the account of the agent on this network. */
+    receive: (asset: UsdcAsset, to: string) => void;
 };
 type AgentProps = Props & {
     /** The connected agent on this page. Without it the page connects a new one. */
@@ -401,7 +404,7 @@ type AgentProps = Props & {
     open: (to: 'list' | 'new' | string) => void;
 };
 function LiveAgent(props: AgentProps) {
-    const { agent: shown, agents, open, reload, accounts: all, close, resume, review, create, fund } = props;
+    const { agent: shown, agents, open, reload, accounts: all, close, resume, review, create, fund, receive } = props;
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const registry = registryOf(network.genesisHash);
@@ -485,7 +488,7 @@ function LiveAgent(props: AgentProps) {
     useEffect(() => {
         let stopped = false;
         setHeldUsdc({});
-        if (grant && view === 'home')
+        if (grant && ['home', 'funds'].includes(view))
             chains
                 .filter(({ asset: a }) => usdcAssets.split(',').includes(a))
                 .forEach((chain) =>
@@ -497,7 +500,15 @@ function LiveAgent(props: AgentProps) {
         return () => {
             stopped = true;
         };
-    }, [chains, grant?.base, grant?.sol, grant?.near, usdcAssets, view === 'home', state?.orders[0]?.status]);
+    }, [
+        chains,
+        grant?.base,
+        grant?.sol,
+        grant?.near,
+        usdcAssets,
+        ['home', 'funds'].includes(view),
+        state?.orders[0]?.status,
+    ]);
 
     function go(page: View) {
         setView(page);
@@ -746,6 +757,19 @@ function LiveAgent(props: AgentProps) {
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
     const usdcTokens = seed ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
     const addable = [...usdcTokens, ...(heldTokens ?? [])].filter((t) => !limits[t.id]);
+    const missingUsdc = addable.filter((t) => isUsdcAsset(t.id));
+    function addTokens(tokens: typeof addable) {
+        setLimits({
+            ...limits,
+            ...Object.fromEntries(
+                tokens.map((t) => [t.id, isUsdcAsset(t.id) ? usdcStarter : blank(t.decimals)] as const)
+            ),
+        });
+        // One new token opens, so that the owner sees its limits. Several stay short.
+        setAsset(tokens.length === 1 ? tokens[0].id : '');
+    }
+    const payChains = chains.filter(({ asset: a }) => grant?.rules.assets[a]);
+    const hasNoUsdc = payChains.length > 0 && payChains.every(({ asset: a }) => heldUsdc[a] === 0n);
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
 
@@ -1014,43 +1038,68 @@ function LiveAgent(props: AgentProps) {
                             </select>
                         </label>
                         {all.length < 2 && <small>Automatic payments need a separate account for the agent.</small>}
-                        <label>
-                            Asset
-                            <select value={asset} onChange={(e) => setAsset(e.target.value)}>
-                                {Object.keys(limits).map((a) => (
-                                    <option key={a} value={a}>
-                                        {assetTitle(network.genesisHash, a)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                        <div className="aw-grid">
-                            {(['per', 'daily', 'total', 'count'] as const).map((field, i) => (
-                                <Amount
-                                    key={asset + field}
-                                    label={['Per payment', 'Daily limit', 'Lifetime limit', 'Payments / day'][i]}
-                                    value={limits[asset][field]}
-                                    change={(v) => setLimits({ ...limits, [asset]: { ...limits[asset], [field]: v } })}
-                                />
-                            ))}
-                        </div>
-                        <small>
-                            Zero blocks spending. Network fees count towards the daily and lifetime CCD limits. Daily
-                            limits reset at midnight UTC.
-                        </small>
+                        <p>What the agent may spend, for each token</p>
+                        {Object.keys(limits).map((a) => {
+                            const isOpen = a === asset;
+                            const title = assetTitle(network.genesisHash, a);
+                            return (
+                                <section key={a} className="aw-token" aria-label={title}>
+                                    <button
+                                        type="button"
+                                        className="aw-row"
+                                        aria-expanded={isOpen}
+                                        onClick={() => setAsset(isOpen ? '' : a)}
+                                    >
+                                        <strong>{title}</strong>
+                                        <small>{isOpen ? 'Hide' : `${limits[a].daily || 0} a day · Change`}</small>
+                                    </button>
+                                    {isOpen && (
+                                        <>
+                                            <div className="aw-grid">
+                                                {(['per', 'daily', 'total', 'count'] as const).map((field, i) => (
+                                                    <Amount
+                                                        key={field}
+                                                        label={
+                                                            [
+                                                                'Per payment',
+                                                                'Daily limit',
+                                                                'Lifetime limit',
+                                                                'Payments / day',
+                                                            ][i]
+                                                        }
+                                                        value={limits[a][field]}
+                                                        change={(v) =>
+                                                            setLimits({ ...limits, [a]: { ...limits[a], [field]: v } })
+                                                        }
+                                                    />
+                                                ))}
+                                            </div>
+                                            {/* A token that the agent has used keeps its books. Zero blocks it. */}
+                                            {a !== 'CCD' && !grant?.rules.assets[a] && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const { [a]: removed, ...rest } = limits;
+                                                        setLimits(rest);
+                                                        setAsset('');
+                                                    }}
+                                                >
+                                                    Remove {title}
+                                                </button>
+                                            )}
+                                        </>
+                                    )}
+                                </section>
+                            );
+                        })}
                         {addable.length > 0 && (
                             <label>
-                                Add a token
+                                Add another token
                                 <select
                                     value=""
                                     onChange={(e) => {
                                         const token = addable.find((t) => t.id === e.target.value);
-                                        if (!token) return;
-                                        setLimits({
-                                            ...limits,
-                                            [token.id]: isUsdcAsset(token.id) ? usdcStarter : blank(token.decimals),
-                                        });
-                                        setAsset(token.id);
+                                        if (token) addTokens([token]);
                                     }}
                                 >
                                     <option value="">Choose a token</option>
@@ -1062,6 +1111,16 @@ function LiveAgent(props: AgentProps) {
                                 </select>
                             </label>
                         )}
+                        {missingUsdc.length > 1 && (
+                            <button type="button" onClick={() => addTokens(missingUsdc)}>
+                                Add USDC on {missingUsdc.length === chains.length ? 'all' : 'the other'}{' '}
+                                {missingUsdc.length} networks
+                            </button>
+                        )}
+                        <small>
+                            Zero blocks spending. Network fees count towards the daily and lifetime CCD limits. Daily
+                            limits reset at midnight UTC.
+                        </small>
                         <label>
                             Recipients
                             <select
@@ -1261,7 +1320,8 @@ function LiveAgent(props: AgentProps) {
                                         }
                                     setId(target);
                                     await reload();
-                                    go('home');
+                                    // A new agent pays from empty accounts of its own.
+                                    go(!usable && !switching && paysUsdc(rules) ? 'funds' : 'home');
                                     if (rules.automatic)
                                         setSession(
                                             await automatic({ action: 'start', agent: target as string, passcode })
@@ -1284,6 +1344,40 @@ function LiveAgent(props: AgentProps) {
                                 !switching &&
                                 !remote &&
                                 jump('My agent is in a browser tab or on a phone', 'cloud')}
+                        </>
+                    )
+                );
+            case 'funds':
+                return (
+                    grant && (
+                        <>
+                            <p>
+                                {grant.name} pays from its own accounts, not from yours. Send it only what it may spend.
+                            </p>
+                            {needsCcd && (
+                                <section>
+                                    <Row title="CCD">{info ? microCcd(info.accountAvailableBalance) : '…'}</Row>
+                                    {source && button('Send CCD to the agent', () => fund(source, grant.payer))}
+                                </section>
+                            )}
+                            {payChains.map(({ asset: a }) => {
+                                const title = assetTitle(network.genesisHash, a);
+                                const held = heldUsdc[a];
+                                const to = payerOf(grant, a);
+                                return (
+                                    <section key={a}>
+                                        <Row title={title}>
+                                            {held === undefined ? '…' : fromUnits(held.toString(), USDC_DECIMALS)}
+                                        </Row>
+                                        {to && button(`Receive ${title}`, () => receive(a, to))}
+                                    </section>
+                                );
+                            })}
+                            <small>
+                                Fill only the networks on which the agent should pay. Taking USDC back needs a little of
+                                the coin of that network for the fee, such as ETH on Base.
+                            </small>
+                            {jump('Done', 'home', true)}
                         </>
                     )
                 );
@@ -1345,7 +1439,15 @@ function LiveAgent(props: AgentProps) {
                                         ? 'The agent’s account is almost empty. Each payment also needs CCD for the network fee.'
                                         : 'The agent’s account is empty. It pays from its own account, not from yours.'}
                                 </p>
-                                {source && button('Add funds', () => fund(source, grant.payer), !pending)}
+                                {payChains.length
+                                    ? jump('Add funds', 'funds', !pending)
+                                    : source && button('Add funds', () => fund(source, grant.payer), !pending)}
+                            </>
+                        )}
+                        {!isLow && hasNoUsdc && (
+                            <>
+                                <p>The agent has no USDC yet. It pays from its own account, not from yours.</p>
+                                {jump('Add funds', 'funds', !pending)}
                             </>
                         )}
                         {pending && !paysItself && button(`Review ${amountText(pending)}`, () => show(pending), true)}
@@ -1401,7 +1503,11 @@ function LiveAgent(props: AgentProps) {
                             {jump('Activity', 'activity')}
                             {button('Edit limits', edit)}
                             {jump('Agent ID', 'identity')}
-                            {source && !isLow && button('Add funds', () => fund(source, grant.payer))}
+                            {!isLow &&
+                                !hasNoUsdc &&
+                                (payChains.length
+                                    ? jump('Add funds', 'funds')
+                                    : source && button('Add funds', () => fund(source, grant.payer)))}
                             {!remote && jump('Setup instructions', 'local')}
                             {jump('Revoke access', 'revoke')}
                             {others.length
