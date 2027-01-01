@@ -2,7 +2,7 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
-## Unreleased
+## 0.2.0
 
 ### Added
 
