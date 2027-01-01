@@ -1,5 +1,9 @@
 import { Buffer } from 'buffer';
 import { createHash, webcrypto } from 'crypto';
+/* eslint-disable import/extensions */
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { keccak_256 as keccak } from '@noble/hashes/sha3.js';
+/* eslint-enable import/extensions */
 import {
     AccountAddress,
     AccountInfo,
@@ -13,11 +17,19 @@ import {
     TransactionHash,
     verifyMessageSignature,
 } from '@concordium/web-sdk';
+import { baseSepolia } from '@shared/evm/base';
+import { deriveEvmAccount, fromHex, parseAddress, signText, toHex } from '@shared/evm/signing';
 import {
     checkSponsorship,
+    ExternalKey,
+    hasReference,
+    keyRegistration,
+    keyText,
     mintRequest,
     officialRegistry,
+    ownerOfKey,
     payerMessage,
+    referenceBytes,
     registeredToken,
     testnetRegistry,
     tokenHex,
@@ -27,13 +39,16 @@ import {
     AgentId,
     discard,
     draft,
+    endLink,
     follow,
     isComplete,
     link,
     loadIds,
     mint,
     publishCard,
+    registerKey,
     saveId,
+    setReference,
 } from '@popup/popupX/pages/AgentWallet/agentId';
 import { readProof } from '@popup/popupX/pages/AgentWallet/postQuantum';
 
@@ -47,6 +62,7 @@ const payer = '3S9daBAbLBN3UtvXQHcurkvBbNdFfDJteAKk8ZghUVENBtPfBg';
 const sponsor = officialRegistry.sponsor as string;
 // What contract_info of the registry reports for both networks. Do not take it from the profiles that are tested here.
 const liveModule = '0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb';
+const liveKeyModule = '4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9';
 const block = 'cd'.repeat(32);
 const bytesOf = (a: string) => Buffer.from(AccountAddress.toBuffer(AccountAddress.fromBase58(a))).toString('hex');
 
@@ -85,6 +101,10 @@ function chain(registry = officialRegistry) {
         token: BigInt(6283),
         owner: '',
         payer: '',
+        keyModule: liveKeyModule,
+        keyOwner: '',
+        /** What the registry logs for a call other than a mint. */
+        logs: undefined as string[] | undefined,
         sent: [] as Transaction.Finalized[],
         outcome: 'finalized' as 'finalized' | 'rejected' | 'open' | 'absent',
         lose: false,
@@ -101,7 +121,9 @@ function chain(registry = officialRegistry) {
     const client = {
         getConsensusStatus: async () => ({ genesisBlock: registry.genesis, lastFinalizedBlock: block }),
         getBlockInfo: async () => ({ blockSlotTime: new Date(state.clock) }),
-        getInstanceInfo: async () => ({ sourceModule: state.module }),
+        getInstanceInfo: async ({ index }: ContractAddress.Type) => ({
+            sourceModule: index === registry.keys.index ? state.keyModule : state.module,
+        }),
         getNextAccountNonce: async () => ({ nonce: SequenceNumber.create(BigInt(4)), allFinal: true }),
         getAccountInfo: async (a: AccountAddress.Type) => infos[a.address],
         getBlockChainParameters: async () => ({
@@ -125,6 +147,7 @@ function chain(registry = officialRegistry) {
                 }`,
                 getAgentWallet: state.payer ? `01${bytesOf(state.payer)}` : '00',
                 getAgentWalletNonce: '010000000000000000',
+                ownerOfKey: state.keyOwner ? `01${bytesOf(state.keyOwner)}0c000000` : '00',
             };
             const name = method.toString().split('.')[1];
             if (!answers[name]) state.trials += 1;
@@ -139,7 +162,7 @@ function chain(registry = officialRegistry) {
             if (state.outcome === 'open') return { status: 'received' };
             const id = `08${tokenHex(state.token)}`;
             const who = bytesOf(owner);
-            const events = [`fe${id}0100${who}`, `f0${id}${who}000000${time}`, `f5${id}01${who}${time}`];
+            const events = state.logs ?? [`fe${id}0100${who}`, `f0${id}${who}000000${time}`, `f5${id}01${who}${time}`];
             const success = {
                 transactionType: 'update',
                 events: [
@@ -483,5 +506,112 @@ describe('live Agent ID', () => {
         const again = await adopt(client, officialRegistry, '6283', [payer, owner]);
         expect(again).toMatchObject({ key: id.key, payer, linked: false });
         expect(await loadIds(officialRegistry.genesis)).toHaveLength(1);
+    });
+
+    // Everything here comes from two real transactions on Testnet, which both registries accepted:
+    // 69824703e3b7f79850b9b811a8b08b7d6c09964f2a9273292144a59279781231 registered the key, and
+    // 8d1eaf349aaa5023bdd33d1d804ddea864a42f35adbe60aa654aa5b3af2a168a added it to Agent ID 2401.
+    test('a link has exactly the format that the live registries accept', () => {
+        const hex =
+            '04ebe14add14b48c87ed71595f52e0a0defff266b45d967b2d33fcf460bfc98d5eda95e405dcd5492ef2ab495dc74d41a88eb503b0a5fa0a049f620b881125e7c5';
+        const signature =
+            'b2337c41aff024e22d708f6f4e6020d7d14ce2f87cfae7e55b59a6775453dbb1746182d98886a14cf7162a257f1b23d53e8153733f510d60405afed31c6d3e5d1c';
+        const key: ExternalKey = { namespace: 'eip155:84532', type: 'secp256k1-uncompressed', hex };
+        const encoded = `0c0000006569703135353a383435333216000000736563703235366b312d756e636f6d7072657373656441000000${hex}`;
+        expect(keyRegistration(key, `0x${signature}`)).toBe(
+            `${encoded}1b000000657468657265756d2d706572736f6e616c2d7369676e2d7465787441000000${signature}00000000`
+        );
+        // The signature belongs to this text only if the public key can be recovered from it.
+        const address = parseAddress(`0x${toHex(keccak(fromHex(`0x${hex.slice(2)}`))).slice(-40)}`);
+        const text = keyText(testnetRegistry, AccountAddress.fromBase58(owner), key.namespace, address);
+        const signed = `\x19Ethereum Signed Message:\n${text.length}${text}`;
+        const digest = keccak(fromHex(`0x${Buffer.from(signed).toString('hex')}`));
+        const recovery = `0x0${parseInt(signature.slice(-2), 16) - 27}${signature.slice(0, -2)}`;
+        const found = secp256k1.recoverPublicKey(fromHex(recovery), digest, { prehash: false });
+        expect(toHex(secp256k1.Point.fromBytes(found).toBytes(false))).toBe(`0x${hex}`);
+
+        const reference = referenceBytes(testnetRegistry, BigInt(2401), key);
+        expect(reference).toBe(`0861090000000000000101320000000000000000000000000000${'00'}${encoded}`);
+        const event = `f2${reference}7a8593cfa2010000`;
+        expect(hasReference([event], reference)).toBe(true);
+        expect(hasReference([event], referenceBytes(testnetRegistry, BigInt(2400), key))).toBe(false);
+        expect(hasReference([event], referenceBytes(testnetRegistry, BigInt(2401)))).toBe(false);
+        expect(referenceBytes(testnetRegistry, BigInt(2401))).toBe('08610900000000000000');
+        expect(() => keyRegistration({ ...key, hex: hex.slice(2) }, `0x${signature}`)).toThrow();
+        expect(() => keyRegistration({ ...key, namespace: 'eip155:1\nScheme: x' }, `0x${signature}`)).toThrow();
+    });
+
+    test('the Base account is linked in two sponsored steps, and the link can be ended', async () => {
+        const { state, client, service } = chain();
+        Object.assign(globalThis, { fetch: service() });
+        const agent = deriveEvmAccount(seed, 1);
+        const call = (n: number) => JSON.parse(state.posted[n]).payload.payload;
+        let id = await start({ token: '6283', linked: true });
+        const register = () => registerKey(client, officialRegistry, id, secret.owner, baseSepolia, agent);
+
+        state.keyModule = '00'.repeat(32);
+        await expect(register()).rejects.toThrow('Registry was changed');
+        state.keyModule = liveKeyModule;
+        id = await register();
+        expect(id.open?.step).toBe('key');
+        expect(call(0)).toMatchObject({ receiveName: 'CIS-8.registerExternalKey', address: { index: 10081 } });
+        const text = keyText(officialRegistry, AccountAddress.fromBase58(owner), 'eip155:84532', agent.address);
+        expect(call(0).message).toContain(signText(text, agent.privateKey).slice(2));
+        expect(JSON.stringify(state.posted) + JSON.stringify(disk)).not.toContain(
+            Buffer.from(agent.privateKey).toString('hex')
+        );
+        // While it is open nothing else is sent, and the registry decides, not the receipt.
+        await setReference(client, officialRegistry, id, secret.owner);
+        expect(state.sent).toHaveLength(1);
+        await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
+        state.keyOwner = payer;
+        await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
+        state.keyOwner = owner;
+        id = await follow(client, officialRegistry, id);
+        expect(id.base).toMatchObject({ address: agent.address, registered: true });
+        expect(isComplete(id)).toBe(true);
+
+        id = await setReference(client, officialRegistry, id, secret.owner);
+        expect(call(1)).toMatchObject({ receiveName: 'CIS-8004.setExternalReference', address: { index: 10082 } });
+        await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
+        state.logs = [`f2${call(1).message}${'00'.repeat(8)}`];
+        id = await follow(client, officialRegistry, id);
+        expect(id.base?.referenced).toBe(true);
+
+        // One Base account belongs to one Agent ID.
+        const second = await start({ token: '6284', linked: true });
+        await expect(registerKey(client, officialRegistry, second, secret.owner, baseSepolia, agent)).rejects.toThrow(
+            'linked to Agent ID #6283'
+        );
+
+        id = await endLink(client, officialRegistry, id, secret.owner);
+        expect(call(2).message).toBe(`08${tokenHex(BigInt(6283))}00`);
+        state.logs = [`f2${call(2).message}${'00'.repeat(8)}`];
+        id = await follow(client, officialRegistry, id);
+        expect(id.base).toMatchObject({ registered: true, referenced: false });
+        id = await endLink(client, officialRegistry, id, secret.owner);
+        expect(call(3)).toMatchObject({ receiveName: 'CIS-8.revoke', address: { index: 10081 } });
+        state.keyOwner = '';
+        id = await follow(client, officialRegistry, id);
+        expect(id.base).toBeUndefined();
+        expect(state.sent).toHaveLength(4);
+    });
+
+    test('a key that is already registered is not registered again', async () => {
+        const { state, client } = chain(testnetRegistry);
+        state.keyOwner = owner;
+        const agent = deriveEvmAccount(seed, 1);
+        const id = await registerKey(
+            client,
+            testnetRegistry,
+            await start({ token: '2401', linked: true }, testnetRegistry.genesis),
+            secret.owner,
+            baseSepolia,
+            agent
+        );
+        expect(id.base?.registered).toBe(true);
+        expect(id.open).toBeUndefined();
+        expect(state.sent).toHaveLength(0);
+        expect(await ownerOfKey(client, testnetRegistry, id.base?.key as ExternalKey)).toBe(owner);
     });
 });

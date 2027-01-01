@@ -27,6 +27,13 @@ An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows pub
 2.  **Mint the Agent ID.** The registry stores the address and the SHA-256 of the card, so a changed card can be noticed by everyone.
 3.  **Let the account pay for this agent.** The paying account signs a message for the registry and the owner account sends it. This step is left out if both are the same account.
 
+**Link Base account** appears below a finished Agent ID, on Concordium Testnet for now. It records in public that the agent's account on Base belongs to the owner account. Nothing is linked before the owner confirms it.
+
+1.  **Register the Base account.** The Base key signs a readable text, and the owner account stores it in the key registry (CIS-8, `<12801,0>` on Testnet and `<10081,0>` on Mainnet).
+2.  **Add it to the Agent ID.** The Agent ID refers to that key. One Base account can belong to one Agent ID.
+
+A shop recovers the public key from the signed payment and asks the registry for its owner (`ownerOfKey`) or for the agent (`agentByExternalReference`). The registry is searched by public key, not by address. **End this link** removes both entries again. The history stays public.
+
 **Create another Agent ID** starts the same steps for the next agent. **I already have an Agent ID** uses one that was made in another app, if one of your accounts owns it.
 
 -   On Mainnet the sponsor service of Concordium pays both transactions. The wallet checks its answer against the request, byte by byte. If the service does not answer, nothing is sent. The wallet never switches to a paid transaction.

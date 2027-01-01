@@ -332,5 +332,21 @@
             },
             "signature": "0xb864fa9584a59272703a2a0fd2a5fe372e04a576b3dfb961f190a1da9774b3a63e915867fc304065d0a313e4753adf661953d5f69d30f8a78003c86e34e9305d1c"
         }
-    ]
+    ],
+    "texts": [
+        {
+            "from": 0,
+            "text": "Hello",
+            "signature": "0xe32cf451f505232ec3f0b45f02557a533fda06e276409122401c6ca2d685b5db01efcbff91155deca263dc374492c47fe554965353d4390e005f29b4df2732741c"
+        },
+        {
+            "from": 1,
+            "text": "Two lines\n\nand æøå €",
+            "signature": "0xf7cb5d86cd38cca74c1341c5190375718ac5289d7ec6ec8a8c3cb8c25d53bde8068750be13e57b1c6c3f51dac3060b5382d23e8fb570fcbb8def50116bfa405d1c"
+        }
+    ],
+    "publicKeys": {
+        "0": "0x048318535b54105d4a7aae60c08fc45f9687181b4fdfc625bd1a753fa7397fed753547f11ca8696646f2f3acb08e31016afac23e630c5d11f59f61fef57b0d2aa5",
+        "1": "0x04ba5734d8f7091719471e7f7ed6b9df170dc70cc661ca05e688601ad984f068b0d67351e5f06073092499336ab0839ef8a521afd334e53807205fa2f08eec74f4"
+    }
 }

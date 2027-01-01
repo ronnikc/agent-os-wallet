@@ -2,6 +2,12 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.3.0
+
+### Added
+
+-   Link the agent's account on Base to its Agent ID, in two steps and only if the owner wants it. The link uses Concordium's public key registry (CIS-8). A shop that receives a signed payment can then find the Concordium account and the Agent ID behind it. The link is public, and ending it does not delete the history.
+
 ## 0.2.1
 
 ### Added

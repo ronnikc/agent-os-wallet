@@ -49,7 +49,7 @@ export async function reviewMint(address: string, url: string, hash?: string) {
     const sponsor = await disposable(AccountAddress.fromBuffer(crypto.getRandomValues(new Uint8Array(32)).buffer));
     const update = registryUpdate(
         profile,
-        'register',
+        'CIS-8004.register',
         request.payload.payload.message,
         BigInt(request.payload.header.executionEnergyAmount)
     );
@@ -88,7 +88,7 @@ export async function reviewBinding(token: string, address: string, payerAddress
         account,
         signer.sign
     );
-    const unsigned = registryUpdate(profile, 'setAgentWallet', message, BigInt(30000))
+    const unsigned = registryUpdate(profile, 'CIS-8004.setAgentWallet', message, BigInt(30000))
         .addMetadata(metadata(owner))
         .build();
     const sender = await disposable(owner);

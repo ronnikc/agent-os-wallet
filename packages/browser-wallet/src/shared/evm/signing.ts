@@ -54,6 +54,15 @@ function signHash(digest: Bytes, key: Bytes) {
     return { parity: signature[0], r: signature.slice(1, 33), s: signature.slice(33, 65) };
 }
 
+/** Sign a text that the owner can read, as other wallets do it (EIP-191). */
+export function signText(text: string, key: Bytes) {
+    const body = utf8(text);
+    const { r, s, parity } = signHash(hash(concat(utf8(`\x19Ethereum Signed Message:\n${body.length}`), body)), key);
+    return toHex(concat(r, s, new Uint8Array([27 + parity])));
+}
+/** The full public key. Every signature of the account reveals it. */
+export const publicKeyOf = (key: Bytes) => toHex(secp256k1.getPublicKey(key, false));
+
 /** A 32 byte word, as contracts and typed data use it. */
 function word(value: bigint | string): Bytes {
     const number = BigInt(value);

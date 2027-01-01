@@ -5,7 +5,9 @@ import {
     deriveEvmAccount,
     isAddress,
     parseAddress,
+    publicKeyOf,
     signAuthorization,
+    signText,
     signTransaction,
 } from '../src/shared/evm/signing';
 // Made with viem, an independent library, from the public test phrase "test test … junk".
@@ -40,6 +42,14 @@ test('USDC permissions are signed exactly like in viem', () => {
     vectors.authorizations.forEach(({ from, domain, message, signature }) =>
         expect(signAuthorization(domain, message, account(from).privateKey)).toBe(signature)
     );
+});
+
+test('readable texts are signed exactly like in viem', () => {
+    vectors.texts.forEach(({ from, text, signature }) =>
+        expect(signText(text, account(from).privateKey)).toBe(signature)
+    );
+    expect(publicKeyOf(account(0).privateKey)).toBe(vectors.publicKeys[0]);
+    expect(publicKeyOf(account(1).privateKey)).toBe(vectors.publicKeys[1]);
 });
 
 test('an address with a typing mistake is refused', () => {
