@@ -222,20 +222,16 @@ async function main() {
     await assert.rejects(agent('get_budget'), /not_paired/);
     assert.equal((await hello()).requested, 'Claude');
 
-    // Automatic payments need named recipients and an end date within a month.
+    // Automatic payments need an end date within a month.
     disk = null;
     app = open();
     await agent('connect', { app: 'Claude' });
     await pair();
     const day = 86400000;
     const allow = (change) => ({ ...profile, rules: { ...profile.rules, automatic: true, ...change } });
-    for (const change of [
-        { expires: 0 },
-        { expires: time + 32 * day },
-        { expires: time + day, recipients: null },
-        { expires: time + day, automatic: 'yes' },
-    ])
+    for (const change of [{ expires: 0 }, { expires: time + 32 * day }, { expires: time + day, automatic: 'yes' }])
         await assert.rejects(wallet('configure', { profile: allow(change) }), /invalid_(automatic|policy)/);
+    await wallet('configure', { profile: allow({ expires: time + day, recipients: null }) });
     await wallet('configure', { profile: allow({ expires: time + 7 * day }) });
     const mode = async () => (await agent('get_budget')).approval;
     const watch = () => app.dispatch({ role: 'wallet', op: 'watch', auth, args: {} });

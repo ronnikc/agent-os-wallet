@@ -243,7 +243,7 @@ describe('an agent through a relay', () => {
         mocked(global).chrome.runtime.sendMessage = async () => undefined;
         await expect(ask({ action: 'status' })).rejects.toThrow('reload arrow');
         mocked(global).chrome.runtime.sendMessage = sendMessage;
-        expect(await ask({ action: 'status' })).toEqual({ version: 2 });
+        expect(await ask({ action: 'status' })).toEqual({ version: 3 });
     });
 
     test('the wallet proves its key for this relay only, and each connection has its own key', async () => {
@@ -317,14 +317,16 @@ describe('an agent through a relay', () => {
         expect(await orders()).toMatchObject([{ status: 'pending', amount: '2000000', payTo: shop }]);
     });
 
-    test('the owner can allow any recipient, but automatic payments need names and an end date', async () => {
+    test('the owner can allow any recipient, and automatic payments need an end date', async () => {
         await connected();
         await configure({ recipients: null });
         const { result } = await buy('a', { payTo: stranger });
         expect(result).toMatchObject({ status: 'pending', payTo: stranger });
         // Nothing is paid without the owner.
         expect(await orders()).toMatchObject([{ status: 'pending' }]);
-        await expect(configure({ recipients: null, automatic: true })).rejects.toThrow();
+        await configure({ recipients: null, automatic: true });
+        expect((await buy('c', { payTo: stranger })).result).toMatchObject({ status: 'pending', payTo: stranger });
+        expect(await buy('d', { payTo: stranger, amount: '3000001' })).toMatchObject({ error: 'over_limit' });
         await expect(configure({ expires: 0, automatic: true })).rejects.toThrow();
         await configure({ automatic: true });
         expect(await buy('b', { payTo: stranger })).toMatchObject({ error: 'recipient_blocked' });

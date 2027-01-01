@@ -40,7 +40,7 @@ An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows pub
 
 By default every payment needs a click. Under **Change limits** or **Edit limits**, set **When the agent wants to pay** to **Pay automatically within the limits**. The wallet then asks for the passcode and pays each request that fits.
 
--   It needs a separate account for the agent, a list of allowed recipients and an end date within 31 days.
+-   It needs a separate account for the agent and an end date within 31 days. Name the accounts it may pay, or allow any account. Then the limits are the only protection.
 -   The network fee counts towards the daily and lifetime CCD limits in both modes. It is about 7.4 CCD for a CCD transfer, so allow for it.
 -   The wallet window can be closed. The background of the extension keeps the key of the agent account in memory, and nothing else. The badge **AUTO** on the wallet icon shows that it is on.
 -   A pause, a revoked or edited permission, a network change, the end date or a browser restart stops it. Turning it on again needs the passcode. Until then requests wait for a click.
@@ -56,7 +56,7 @@ An agent in a browser tab or on a phone, for example Claude or ChatGPT, cannot r
 2.  The app opens a page with a code. Type it into the wallet. Only use a code from a page that you opened yourself.
 3.  Set the limits and select **Approve connection**.
 
-The rules are the same as for a local agent, and at most 30 requests an hour are accepted. The relay could change a request or invent one. So the wallet warns when you approve a payment to an account that you have not paid recently. Automatic payments go only to accounts that you name, within the limits and until the end date, and they stop when the relay ends the connection. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
+The rules are the same as for a local agent, and at most 30 requests an hour are accepted. The relay could change a request or invent one. So the wallet warns when you approve a payment to an account that you have not paid recently. Automatic payments go to the accounts that you name, or to any account if you allow that, within the limits and until the end date. They stop when the relay ends the connection. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
 
 The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, for Testnet and Mainnet. Real payments have been tested on Testnet only. The code is in `src/background/agent-relay.ts`.
 

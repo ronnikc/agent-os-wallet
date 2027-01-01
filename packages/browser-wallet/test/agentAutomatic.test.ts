@@ -139,11 +139,11 @@ describe('automatic agent payments', () => {
         key = ConcordiumHdWallet.fromHex(seed, 'Testnet').getAccountSigningKey(0, 0, 1).toString('hex');
     });
     const agent = async (op: string, args: unknown = {}) => app.dispatch({ role: 'agent', op, args });
-    const buy = async (order: string, amount = '2000000', asset = 'CCD') => {
+    const buy = async (order: string, amount = '2000000', asset = 'CCD', payTo = shop) => {
         const { result, error } = await agent('propose_payment', {
             order,
             origin: 'https://shop.example',
-            payTo: shop,
+            payTo,
             asset,
             amount,
         });
@@ -287,6 +287,17 @@ describe('automatic agent payments', () => {
         expect(node.sent).toHaveLength(2);
         // The key is in no storage.
         expect(JSON.stringify(store)).not.toContain(key);
+    });
+
+    test('pays any account if the owner allowed that, and still only within the limits', async () => {
+        await allow({ recipients: null });
+        await turnOn();
+        expect((await settled(await buy('one', '2000000', 'CCD', owner))).status).toBe('finalized');
+        expect(node.sent).toMatchObject([{ to: owner, amount: BigInt(2000000) }]);
+        await expect(buy('two', '3000001', 'CCD', owner)).rejects.toThrow();
+        node.fee = BigInt(7000000);
+        expect(await settled(await buy('three', '2000000', 'CCD', owner))).toMatchObject({ reason: 'over_limit' });
+        expect(node.sent).toHaveLength(1);
     });
 
     test('the network fee counts, and the limit refuses what does not fit', async () => {

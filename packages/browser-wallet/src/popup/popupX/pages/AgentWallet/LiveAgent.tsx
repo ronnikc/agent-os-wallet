@@ -105,6 +105,8 @@ type Draft = { per: string; daily: string; total: string; count: string; decimal
 const blank = (decimals: number): Draft => ({ per: '0', daily: '0', total: '0', count: '0', decimals });
 // A small budget to start with. The owner approves every payment unless they choose automatic payments.
 const starter: Draft = { per: '100', daily: '500', total: '2000', count: '10', decimals: 6 };
+// Nobody checks an automatic payment first, so start with the cost of a few small ones.
+const automaticStarter: Draft = { ...starter, per: '10', daily: '50', total: '100' };
 const toDraft = (c: LiveCaps): Draft => ({
     per: fromUnits(c.per, c.decimals),
     daily: fromUnits(c.daily, c.decimals),
@@ -454,19 +456,22 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         pick(order);
         go(order.status === 'pending' ? 'review' : 'receipt');
     }
-    /** Nobody looks at an automatic payment first, so it needs named recipients and an end date. */
+    /** An automatic payment needs an end date. It starts with named recipients, and the owner can allow any account. */
     function chooseMode(value: boolean) {
         setAuto(value);
         if (!value) return;
         setAnyone(false);
+        setLimits((l) => (l.CCD === starter ? { ...l, CCD: automaticStarter } : l));
         setDays((d) => (d === '0' ? '30' : d));
     }
     function edit() {
         if (grant) {
             setLimits(Object.fromEntries(Object.entries(grant.rules.assets).map(([a, c]) => [a, toDraft(c)])));
             setAnyone(grant.rules.recipients === null);
-            setList(grant.rules.recipients?.join('\n') ?? '');
-            chooseMode(Boolean(grant.rules.automatic));
+            // A text field drops line breaks, which would join the addresses.
+            setList(grant.rules.recipients?.join(', ') ?? '');
+            setAuto(Boolean(grant.rules.automatic));
+            if (grant.rules.automatic) setDays((d) => (d === '0' ? '30' : d));
         }
         setAsset('CCD');
         go('limits');
@@ -723,11 +728,15 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 onChange={(e) => setAnyone(e.target.value === 'any')}
                             >
                                 <option value="some">Only these accounts</option>
-                                <option value="any" disabled={auto}>
-                                    Any account
-                                </option>
+                                <option value="any">Any account</option>
                             </select>
                         </label>
+                        {auto && anyone && (
+                            <p role="alert">
+                                The wallet then pays anyone the agent names, without asking you. The limits are your
+                                only protection, so keep them low.
+                            </p>
+                        )}
                         {!anyone && (
                             <label>
                                 Concordium addresses, comma separated
@@ -818,7 +827,14 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     {info && (
                                         <Row title="This account holds">{microCcd(info.accountAvailableBalance)}</Row>
                                     )}
-                                    {remote && (
+                                    {!rules.recipients && (
+                                        <p role="alert">
+                                            {remote
+                                                ? 'The agent, or someone who took over the relay, could send money to anyone without you, up to these limits.'
+                                                : 'The agent can send money to anyone without asking you, up to these limits.'}
+                                        </p>
+                                    )}
+                                    {remote && rules.recipients && (
                                         <p role="alert">
                                             If someone took over the relay, they could ask for payments without you. The
                                             wallet pays only the accounts above, up to these limits.
@@ -992,8 +1008,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                     grant && (
                         <>
                             <p>
-                                {grant.name} can then pay {grant.rules.recipients?.map(short).join(', ')} without asking
-                                you, within the limits you approved.
+                                {grant.name} can then pay{' '}
+                                {grant.rules.recipients?.map(short).join(', ') ?? 'any account'} without asking you,
+                                within the limits you approved.
                             </p>
                             {automaticNote}
                             {passcodeInput}

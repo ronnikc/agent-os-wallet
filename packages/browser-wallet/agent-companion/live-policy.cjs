@@ -34,11 +34,8 @@ function checkRules(input, now) {
     const { automatic = false, ...rules } = input;
     fields(rules, ['assets', 'recipients', 'expires']);
     requireThat(typeof automatic === 'boolean', 'invalid_policy');
-    // Nobody looks at an automatic payment first, so it needs named recipients and an end date.
-    requireThat(
-        !automatic || (rules.recipients !== null && rules.expires > now && rules.expires <= now + longestAutomatic),
-        'invalid_automatic'
-    );
+    // Nobody looks at an automatic payment first, so it needs an end date.
+    requireThat(!automatic || (rules.expires > now && rules.expires <= now + longestAutomatic), 'invalid_automatic');
     requireThat(Number.isSafeInteger(rules.expires) && (rules.expires === 0 || rules.expires > now), 'invalid_policy');
     requireThat(
         rules.recipients === null ||

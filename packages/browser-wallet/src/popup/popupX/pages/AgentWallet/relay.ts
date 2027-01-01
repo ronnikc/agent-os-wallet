@@ -12,7 +12,7 @@ export type RelayRequest =
 /** The relay reports the host that the agent app returns to. It checked that itself, so it is only as good as the relay. */
 export type RelayApp = { url: string; host: string };
 /** Raise it when the window and the background no longer work with those of an earlier version. */
-export const relayVersion = 2;
+export const relayVersion = 3;
 export type RelayStatus = {
     version?: number;
     /** The owner typed the code of this app and has not decided yet. */

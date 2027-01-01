@@ -39,11 +39,11 @@ Agents such as Claude or ChatGPT on the web cannot reach your computer. A relay 
 3. In the wallet, select the robot icon and **My agent is in a browser tab or on a phone**. Type the code within five minutes. Never type a code that someone sent you.
 4. Set the limits, enter the accounts the agent may pay and select **Approve connection**.
 
-You approve each payment in the wallet, or you let the wallet pay automatically to accounts that you name, within your limits. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot change a limit. If someone took over the relay, they could change a request or invent one. So check the recipient before you pay. With automatic payments, the wallet pays only the accounts that you named, up to your limits. Agent OS Protocol runs it.
+You approve each payment in the wallet, or you let the wallet pay automatically within your limits, to accounts that you name or to any account. Chrome must stay open. The relay sees each request, its amount and recipient, your account and your limits. It cannot change a limit. If someone took over the relay, they could change a request or invent one. So check the recipient before you pay. With automatic payments, it could take up to your limits. If you named accounts, the wallet pays only those. Agent OS Protocol runs it.
 
 ## Let it pay by itself
 
-This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients and confirm with your wallet passcode.
+This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients or choose **Any account**, and confirm with your wallet passcode.
 
 The wallet then pays every request that fits, also when its window is closed. The icon shows **AUTO**. Everything else is declined. After a pause or a restart of Chrome, open the wallet and select **Turn on automatic payments**. Nobody checks these payments before they are sent, so keep only what the agent may spend in its account.
 

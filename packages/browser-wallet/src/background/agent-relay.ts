@@ -2,7 +2,7 @@
 // The relay only passes messages on. The request list, the limits and the history are kept here, and no message
 // from the relay can approve, sign or change anything: it can only use the four functions that every agent has.
 // A relay that was taken over could ask for payments of its own. So the owner sees the recipient and the amount of each
-// payment first, or allows automatic payments to named accounts within limits. `live-policy.cjs` requires those names.
+// payment first, or allows automatic payments within limits, to named accounts or to any account.
 import { ConcordiumGRPCWebClient } from '@concordium/web-sdk';
 import * as ed from '@noble/ed25519';
 import { ExtensionMessageHandler } from '@messaging';

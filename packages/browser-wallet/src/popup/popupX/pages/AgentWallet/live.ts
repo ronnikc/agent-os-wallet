@@ -107,8 +107,8 @@ async function native(op: string, args: Record<string, unknown>, auth?: string, 
     const reply = await transport({ op, args, auth }).catch(() => undefined);
     if (!reply?.result) {
         const code = reply?.error;
-        // The wallet checks its own input before it asks, so a companion that does not know a field is an old one.
-        if (code === 'invalid_input' && op === 'configure')
+        // The wallet checks its own input before it asks, so a companion that refuses it is an old one.
+        if (['invalid_input', 'invalid_automatic'].includes(code ?? '') && op === 'configure')
             throw new AgentError(
                 'companion',
                 'The companion on this computer is from an earlier version. Copy the setup instructions again and paste them into your agent.',
