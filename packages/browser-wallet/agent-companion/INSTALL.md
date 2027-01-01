@@ -67,7 +67,7 @@ To send USDC yourself you need a little of the coin of that network for the fee,
 
 This works between Base, XDC Network and Solana, and between their test networks. With real money you can move at most 100 USDC at once for now. Try it on Testnet first.
 
-1. Open USDC on the network you want to move from and select **Move**. You need a little of the coin of that network for the fee. On the other network you need nothing.
+1. Open USDC on the network you want to move from and select **Move**. You need a little of the coin of that network for the fee. On the other network you need nothing for the move, but a little of its coin to send the USDC on later. The overview shows what you have of each.
 2. Choose the network and the amount, at least 1 USDC. It always goes to your own address there.
 3. Check what arrives at least and what it costs: 0.5% for the wallet, plus the price of Circle for the delivery and the network fee. Then confirm.
 
@@ -97,4 +97,6 @@ Seven moves of test USDC between Base Sepolia, XDC Apothem and Solana Devnet arr
 
 Two deliveries by the wallet itself, one on Base Sepolia and one on XDC Apothem, arrived as well.
 
-Not tested yet: moves of real USDC, real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Two moves of 2 real USDC, from Base to XDC Network and to Solana, arrived with exactly the amount that the wallet had shown.
+
+Not tested yet: moves of real USDC from XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.

@@ -7,6 +7,7 @@ import {
     baseSepolia,
     canClaim,
     canMove,
+    coinShort,
     deriveAccount,
     followMoves,
     largestMove,
@@ -289,6 +290,19 @@ test('a move from Solana waits until the account for the fee is open', async () 
     await expect(
         prepareMove(solanaDevnet, baseSepolia, solanaOwner.address, owner.address, 5_000_000n)
     ).rejects.toThrow('Moves from Solana Devnet are not open yet.');
+});
+
+test('the coin for fees is short, and never more than there is', () => {
+    const eth = (wei: bigint) => coinShort(base, wei);
+    expect([0n, 1n, 498_757_000_000_000n, 30_000_000_000_000_000n, 999_999_999_999_999_999n].map(eth)).toEqual([
+        '0.00',
+        '<0.00000001',
+        '0.0004987',
+        '0.03',
+        '0.9999',
+    ]);
+    expect([1_000_000_000_000_000_000n, 21_049_900_000_000_000_000n].map(eth)).toEqual(['1.00', '21.04']);
+    expect([30_000_000n, 500_000_000n, 5_000n].map((n) => coinShort(solana, n))).toEqual(['0.03', '0.50', '0.000005']);
 });
 
 test('the parts add up to what leaves the account', async () => {

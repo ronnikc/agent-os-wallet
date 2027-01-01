@@ -473,6 +473,9 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             onChange={(e) => setAmount(e.currentTarget.value)}
                         />
                         <Text.Capture>{t('moveNote', { name: holderName, percent: MOVE_FEE_PERCENT })}</Text.Capture>
+                        {target && (
+                            <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
+                        )}
                         {largest !== undefined && (
                             <Text.Capture>{t('moveMost', { amount: largest.toString() })}</Text.Capture>
                         )}

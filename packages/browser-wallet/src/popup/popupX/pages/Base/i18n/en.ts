@@ -54,6 +54,7 @@ const t = {
     movedTo: 'Moved to {{network}}',
     movedFrom: 'Moved from {{network}}',
     moveMost: 'You can move at most {{amount}} USDC at once for now.',
+    moveOn: 'To send or move it on from {{network}} later, you need a little {{coin}} there.',
     moveLate: 'This takes longer than usual. Circle can still deliver it.',
     lateTitle: 'USDC from {{network}} is late',
     lateNote:
