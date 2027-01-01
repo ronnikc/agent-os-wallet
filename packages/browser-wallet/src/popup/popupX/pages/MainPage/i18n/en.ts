@@ -20,6 +20,7 @@ const t = {
     validationIsPrimedForSuspension: 'Your validation is primed for suspension',
     validatorSuspended: 'Your validator has been suspended',
     plt: 'PLT',
+    unavailable: 'No answer',
     cta: {
         backup: 'Backup Your Wallet',
         keepSafe: 'Keep your account safe by making a copy of your wallet seed phrase',

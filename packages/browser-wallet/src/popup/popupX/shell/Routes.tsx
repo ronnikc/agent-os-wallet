@@ -1,6 +1,6 @@
 import React from 'react';
-import { Route, Routes as ReactRoutes } from 'react-router-dom';
-import { relativeRoutes, routePrefix } from '@popup/popupX/constants/routes';
+import { Navigate, Route, Routes as ReactRoutes } from 'react-router-dom';
+import { absoluteRoutes, relativeRoutes, routePrefix } from '@popup/popupX/constants/routes';
 import MainLayout, { OnboardingLayout } from '@popup/popupX/page-layouts/MainLayout';
 import MainPage from '@popup/popupX/pages/MainPage';
 import { SendFunds } from '@popup/popupX/pages/SendFunds';
@@ -78,6 +78,9 @@ import Web3IdDetails from '../pages/Web3Id/Web3IdDetails';
 import AddWeb3IdCredential from '../pages/prompts/AddWeb3IdCredential';
 import VerifiablePresentationRequest from '../pages/prompts/VerifiablePresentationRequest/VerifiablePresentationRequest';
 import IdProofRequest from '../pages/prompts/IdProofRequest';
+
+/** A path without a page would leave the window black. */
+const toHome = <Route path="*" element={<Navigate to={absoluteRoutes.home.path} replace />} />;
 
 export default function Routes({ messagePromptHandlers }: { messagePromptHandlers: MessagePromptHandlersType }) {
     const {
@@ -172,6 +175,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                             <Route index element={<AddToken />} />
                         </Route>
                     </Route>
+                    {toHome}
                 </Route>
                 <Route element={<MainLayout />} path={relativeRoutes.settings.path}>
                     <Route path={relativeRoutes.settings.identities.path}>
@@ -289,6 +293,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                             />
                         </Route>
                     </Route>
+                    {toHome}
                 </Route>
                 <Route element={<ExternalRequestLayout />} path={relativeRoutes.prompt.path}>
                     <Route

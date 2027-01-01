@@ -1,4 +1,4 @@
-import React, { ReactNode, useMemo, useState } from 'react';
+import React, { ReactNode, useEffect, useMemo, useState } from 'react';
 import { generatePath, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAtom, useAtomValue } from 'jotai';
@@ -40,7 +40,8 @@ import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from
 import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
-import { usdcNetworks } from '@shared/usdc';
+import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
+import { deriveAccount, getBalance, USDC_DECIMALS, UsdcNetwork, usdcNetworks } from '@shared/usdc';
 import { tokenQuery } from '../TokenDetails/selection';
 
 /** Hook loading every fungible token added to the account. */
@@ -110,6 +111,8 @@ function Balance({ credential }: { credential: WalletCredential }) {
 type TokenItemProps = {
     thumbnail: string | ReactNode;
     symbol: string;
+    /** The network, for a token that is on several. */
+    network?: string;
     balance: string | ReactNode;
     balanceBase?: bigint;
     staked?: boolean;
@@ -120,6 +123,7 @@ type TokenItemProps = {
 function TokenItem({
     thumbnail,
     symbol,
+    network,
     isPlt,
     balance,
     balanceBase,
@@ -141,6 +145,7 @@ function TokenItem({
                             <Text.Label>{symbol}</Text.Label>
                             {staked && <Percent />}
                         </div>
+                        {network && <Text.Capture>{network}</Text.Capture>}
                         {isPlt && (
                             <div className="token-plt">
                                 <Shield />
@@ -160,6 +165,38 @@ function TokenItem({
             </div>
         </Button.Base>
     );
+}
+
+const USDC_REFRESH = 20000;
+/** What the owner holds on one network. The account is the one that the page of this token opens with. */
+function UsdcBalance({ network, seed }: { network: UsdcNetwork; seed?: string }) {
+    const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
+    const address = useMemo(() => seed && deriveAccount(network, seed, 'owner').address, [network, seed]);
+    const [held, setHeld] = useState<bigint>();
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+        if (!address) return undefined;
+        let active = true;
+        let timer: ReturnType<typeof setTimeout>;
+        const load = () =>
+            getBalance(network, address)
+                .then(
+                    ({ usdc }) => {
+                        if (active) setHeld(usdc);
+                    },
+                    () => active && setFailed(true)
+                )
+                .finally(() => {
+                    if (active) timer = setTimeout(load, USDC_REFRESH);
+                });
+        load();
+        return () => {
+            active = false;
+            clearTimeout(timer);
+        };
+    }, [network, address]);
+    if (held !== undefined) return <span>{formatTokenAmount(held, USDC_DECIMALS, 2, 2)}</span>;
+    return <span>{failed ? t('unavailable') : '…'}</span>;
 }
 
 function useSuspendedInfo(credential: WalletCredential) {
@@ -320,6 +357,7 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
     const accountInfo = useAccountInfo(credential);
     const tokens = useAccountFungibleTokens(credential);
     const isSuspended = useSuspendedStatus(accountInfo);
+    const seed = useDecryptedSeedPhrase();
     const usdcOn = usdcNetworks(useAtomValue(networkConfigurationAtom).genesisHash);
 
     useAutoAddPlt(accountInfo);
@@ -357,15 +395,16 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                         balanceBase={accountInfo.accountAmount.microCcdAmount}
                         microCcdPerEur={microCcdPerEur}
                     />
-                    {usdcOn.map(({ asset, name }) => (
+                    {usdcOn.map((network) => (
                         <TokenItem
-                            key={asset}
+                            key={network.asset}
                             onClick={() =>
-                                nav(generatePath(absoluteRoutes.home.usdc.path, { chain: asset.split(':')[0] }))
+                                nav(generatePath(absoluteRoutes.home.usdc.path, { chain: network.asset.split(':')[0] }))
                             }
                             thumbnail={<Usdc />}
                             symbol="USDC"
-                            balance={name}
+                            network={network.name}
+                            balance={<UsdcBalance network={network} seed={seed} />}
                         />
                     ))}
                     {tokens.map((token) => (
