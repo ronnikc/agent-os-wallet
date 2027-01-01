@@ -16,6 +16,7 @@ import {
     exclusive,
     LiveCaps,
     findRequest,
+    inEuro,
     isRemote,
     liveInstructions,
     LiveGrant,
@@ -123,6 +124,30 @@ function toCaps(asset: string, d: Draft): LiveCaps {
     return { decimals: d.decimals, per, daily, total, count: Number(d.count) };
 }
 
+/** One CCD is worth little, so the number alone looks like a high fee. Test CCD has no value. */
+function Fee({ value }: { value: bigint }) {
+    const client = useAtomValue(grpcClientAtom);
+    const network = useAtomValue(networkConfigurationAtom);
+    const [euro, setEuro] = useState('');
+    useEffect(() => {
+        let stopped = false;
+        setEuro('');
+        if (network.genesisHash === mainnet.genesisHash)
+            client.getBlockChainParameters().then(
+                (p) => !stopped && setEuro(inEuro(value, p.microGTUPerEuro)),
+                () => undefined
+            );
+        return () => {
+            stopped = true;
+        };
+    }, [client, network.genesisHash, value]);
+    return (
+        <>
+            {fromUnits(value.toString(), 6)} CCD{euro && ` (${euro})`}
+        </>
+    );
+}
+
 type ReviewProps = {
     order: LiveOrder;
     earlier?: LiveOrder;
@@ -196,7 +221,7 @@ function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }
             </section>
             <section>
                 <Row title="From">{short(payer)}</Row>
-                <Row title="Network fee">{fee ? microCcd(fee) : 'Calculating…'}</Row>
+                <Row title="Network fee">{fee ? <Fee value={fee.microCcdAmount} /> : 'Calculating…'}</Row>
                 <Row title="Order">{short(order.order)}</Row>
                 <Row title="Expires">{new Date(order.expires).toLocaleTimeString()}</Row>
                 <small>Merchant named by the agent. The wallet cannot verify it.</small>
@@ -1062,7 +1087,11 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             <section>
                                 <Row title="Payer">{short(selected.payer)}</Row>
                                 <Row title="Order">{short(selected.order)}</Row>
-                                {selected.fee && <Row title="Network fee, up to">{fromUnits(selected.fee, 6)} CCD</Row>}
+                                {selected.fee && (
+                                    <Row title={selected.status === 'finalized' ? 'Network fee' : 'Network fee, up to'}>
+                                        <Fee value={BigInt(selected.fee)} />
+                                    </Row>
+                                )}
                                 <small>{selected.origin}</small>
                                 {selected.hash && (
                                     <>

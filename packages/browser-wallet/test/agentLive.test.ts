@@ -6,6 +6,7 @@ import { parseTokenUpdatePayload } from '@concordium/web-sdk/plt';
 import {
     agentInstructions,
     callCompanion,
+    inEuro,
     LiveGrant,
     LiveOrder,
     parseRecipients,
@@ -244,6 +245,15 @@ describe('live agent payments', () => {
         expect(text).toContain(`agent-companion-${hash.slice(0, 12)}.cjs`);
         expect(text).toContain(`SHA-256 is ${hash}`);
         expect(text).toContain(`--extension ${'a'.repeat(32)}`);
+    });
+
+    test('the fee is shown in euro at the rate of the chain', () => {
+        // The rate of Mainnet and a real fee on 1 January 2027: 501 energy at 0.00002 euro.
+        const rate = { numerator: BigInt('14411518807585587200'), denominator: BigInt('19323684993') };
+        expect(inEuro(BigInt(7472872), rate)).toBe('about €0.01');
+        expect(inEuro(BigInt(3000000), rate)).toBe('less than €0.01');
+        expect(inEuro(BigInt(745795000), rate)).toBe('about €1.00');
+        expect(inEuro(BigInt(74579500000000), rate)).toBe('about €99999.92');
     });
 
     test('amounts and recipients are parsed exactly', () => {

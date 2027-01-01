@@ -204,6 +204,12 @@ export function paymentTransaction(order: LiveOrder): {
 export const tokenBalance = (info: AccountInfo, asset: string) =>
     info.accountTokens.find(({ id }) => id.toString() === asset)?.state.balance;
 
+/** What CCD is worth at the rate that the chain itself uses for its fees. Validators update it, so it is not a market price. */
+export function inEuro(microCcd: bigint, perEuro: { numerator: bigint; denominator: bigint }) {
+    const cents = Number((microCcd * BigInt(10000) * perEuro.denominator) / perEuro.numerator) / 100;
+    return cents < 0.5 ? 'less than €0.01' : `about €${(Math.round(cents) / 100).toFixed(2)}`;
+}
+
 export async function networkFee(client: ConcordiumGRPCClient, order: LiveOrder) {
     const { type, payload } = paymentTransaction(order);
     return convertEnergyToMicroCcd(getEnergyCost(type, payload), await client.getBlockChainParameters());
