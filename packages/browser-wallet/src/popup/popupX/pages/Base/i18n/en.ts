@@ -5,6 +5,7 @@ const t = {
     earlier: 'Earlier agent',
     agentNote: 'Your agent can only ever pay from this account. Fill it with what the agent may use.',
     coin: '{{amount}} {{coin}} for network fees',
+    closed: 'This account can receive USDC already. It can pay after it received a little {{coin}} for the first time.',
     receive: 'Receive',
     send: 'Send',
     close: 'Back to the overview',
@@ -23,6 +24,9 @@ const t = {
     fee: 'Network fee',
     feeValue: 'at most {{amount}} {{coin}}',
     opens: 'This address never held USDC. Check it again. The fee includes opening its USDC account.',
+    registers:
+        'This account never held USDC on this network. Check it again. The fee includes registering it for USDC.',
+    first: 'This also opens the account of the recipient, so that it can pay.',
     final: 'A sent payment cannot be undone.',
     activity: 'Sent from this wallet',
     empty: 'Nothing sent yet.',

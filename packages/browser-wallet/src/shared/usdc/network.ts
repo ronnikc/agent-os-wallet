@@ -1,7 +1,7 @@
 import type { TokenDomain } from '@shared/evm/signing';
 
-/** USDC on Base, XDC and Solana. Only Circle's own contracts are used, and no other token is accepted. */
-export type UsdcAsset = 'base:USDC' | 'xdc:USDC' | 'sol:USDC';
+/** USDC on Base, XDC, Solana and NEAR. Only Circle's own contracts are used, and no other token is accepted. */
+export type UsdcAsset = 'base:USDC' | 'xdc:USDC' | 'sol:USDC' | 'near:USDC';
 type Common = {
     /** The name in limits. The policy of the companion uses the same names. */
     asset: UsdcAsset;
@@ -9,10 +9,12 @@ type Common = {
     id: string;
     name: string;
     /** What the network fee of a normal transfer is paid in. */
-    coin: 'ETH' | 'XDC' | 'SOL';
+    coin: 'ETH' | 'XDC' | 'SOL' | 'NEAR';
     coinDecimals: number;
     rpc: string;
     explorer: string;
+    /** What the explorer calls a transaction, if not `tx`. */
+    explorerTx?: string;
     /** What the explorer needs behind each address, to show a test network. */
     explorerSuffix?: string;
 };
@@ -24,14 +26,31 @@ export type EvmNetwork = Common & {
     usdc: TokenDomain;
 };
 export type SolanaNetwork = Common & { kind: 'solana'; mint: string };
-export type UsdcNetwork = EvmNetwork | SolanaNetwork;
+export type NearNetwork = Common & {
+    kind: 'near';
+    contract: string;
+    /** A server that keeps old blocks. */
+    archive: string;
+};
+export type UsdcNetwork = EvmNetwork | SolanaNetwork | NearNetwork;
 export const USDC_DECIMALS = 6;
 
 /** `coin` is what network fees are paid in. */
-export type Balance = { usdc: bigint; coin: bigint };
+export type Balance = {
+    usdc: bigint;
+    coin: bigint;
+    /** On NEAR an account can hold USDC before it exists. It cannot pay yet. */
+    closed?: boolean;
+};
 export type Account = { address: string; privateKey: Uint8Array };
 /** `nonce` tells when a transfer that did not arrive can never arrive. */
-export type Signed = { hash: string; raw: string; nonce: number };
+export type Signed = {
+    hash: string;
+    raw: string;
+    nonce: number;
+    /** A transaction that has to come first. It opens the account of the recipient. */
+    first?: string;
+};
 /** What the owner confirms. */
 export type PreparedTransfer = {
     to: string;
@@ -40,6 +59,8 @@ export type PreparedTransfer = {
     fee: bigint;
     /** The recipient never held USDC, and the fee opens its token account. */
     opens?: boolean;
+    /** The account of the recipient does not exist yet, and a first transaction opens it. */
+    first?: boolean;
     sign: (account: Account) => Promise<Signed>;
 };
 export type SentTransfer = Signed & {
@@ -52,8 +73,17 @@ export type SentTransfer = Signed & {
     status: 'sent' | 'done' | 'failed' | 'replaced';
 };
 
-export class NetworkError extends Error {}
-export async function rpc<T>({ name, rpc: url }: UsdcNetwork, method: string, params: unknown[]): Promise<T> {
+export class NetworkError extends Error {
+    /** `detail` is the whole refusal of a server. */
+    constructor(message: string, public detail = '') {
+        super(message);
+    }
+}
+export async function rpc<T>(
+    { name, rpc: url }: Pick<UsdcNetwork, 'name' | 'rpc'>,
+    method: string,
+    params: unknown
+): Promise<T> {
     let reply: { result?: T; error?: { message?: string } };
     try {
         const response = await fetch(url, {
@@ -69,7 +99,11 @@ export async function rpc<T>({ name, rpc: url }: UsdcNetwork, method: string, pa
     } catch {
         throw new NetworkError(`${name} cannot be reached. Try again in a moment.`);
     }
-    if (reply?.error) throw new NetworkError(String(reply.error.message ?? 'The request was refused.').slice(0, 200));
+    if (reply?.error)
+        throw new NetworkError(
+            String(reply.error.message ?? 'The request was refused.').slice(0, 200),
+            JSON.stringify(reply.error)
+        );
     if (reply?.result === undefined) throw new NetworkError(`${name} gave no answer. Try again in a moment.`);
     return reply.result;
 }

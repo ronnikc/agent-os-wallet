@@ -26,11 +26,15 @@ const usdcNetworks = Object.freeze({
             id: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
             mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
         },
+        'near:USDC': {
+            id: 'near:testnet',
+            token: '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af',
+        },
     },
 });
-const isUsdc = (asset) => ['base:USDC', 'xdc:USDC', 'sol:USDC'].includes(asset);
-/** Base and XDC use one account, and Solana uses another. */
-const usdcAccount = (grant, asset) => (asset === 'sol:USDC' ? grant.sol : grant.base);
+const isUsdc = (asset) => ['base:USDC', 'xdc:USDC', 'sol:USDC', 'near:USDC'].includes(asset);
+/** Base and XDC use one account, and Solana and NEAR have their own. */
+const usdcAccount = (grant, asset) => grant[{ 'sol:USDC': 'sol', 'near:USDC': 'near' }[asset] ?? 'base'];
 /** Where an asset lives, or undefined if it is not USDC on a network that belongs to this Concordium network. */
 const usdcNetwork = (network, asset) =>
     Object.hasOwn(usdcNetworks, network) && isUsdc(asset) ? usdcNetworks[network][asset] : undefined;
@@ -72,9 +76,20 @@ function solanaAddress(value) {
     requireThat(zeros + (n ? Math.ceil(n.toString(16).length / 2) : 0) === 32, 'invalid_address');
     return value;
 }
+/** An account on NEAR is a public key, or a name with a dot. Nothing else here looks like that. */
+const isNear = (value) =>
+    typeof value === 'string' &&
+    value.length <= 64 &&
+    (/^[0-9a-f]{64}$/.test(value) ||
+        /^(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\.)+[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(value));
+function nearAddress(value) {
+    requireThat(isNear(value), 'invalid_address');
+    return value;
+}
 /** The last three bytes of a Concordium address select an alias of the same account. */
 function account(value) {
     if (isBase(value)) return baseAddress(value);
+    if (isNear(value)) return value;
     return isSolana(value) ? solanaAddress(value) : address(value).slice(0, 58);
 }
 const sameAccount = (a, b) => account(a) === account(b);
@@ -135,7 +150,7 @@ function book(state, asset, now) {
     return b;
 }
 function configure(state, input, now) {
-    const { agentId, base, sol, ...required } = input;
+    const { agentId, base, sol, near, ...required } = input;
     fields(required, ['name', 'payer', 'network', 'client', 'rules']);
     if (agentId !== undefined) {
         // Public registry data that the wallet read from the chain. The agent may show it to a merchant.
@@ -150,6 +165,7 @@ function configure(state, input, now) {
     // The accounts that pay USDC. The wallet derives them from the recovery phrase of the owner.
     if (base !== undefined) baseAddress(base);
     if (sol !== undefined) solanaAddress(sol);
+    if (near !== undefined) requireThat(/^[0-9a-f]{64}$/.test(near), 'invalid_address');
     requireThat(
         Object.keys(rules.assets).every(
             (asset) => !isUsdc(asset) || (usdcAccount(input, asset) !== undefined && usdcNetwork(input.network, asset))
@@ -157,7 +173,7 @@ function configure(state, input, now) {
         'unsupported_asset'
     );
     requireThat(
-        !rules.recipients?.some((r) => [input.payer, base, sol].some((own) => own && sameAccount(r, own))),
+        !rules.recipients?.some((r) => [input.payer, base, sol, near].some((own) => own && sameAccount(r, own))),
         'invalid_recipients'
     );
     requireThat(!state.grant || ledgerKey(state.grant) === ledgerKey(input), 'revoke_first');
@@ -253,6 +269,7 @@ function readPrice(text) {
 /** Whether an offer asks for an exact amount of Circle's USDC on one network, and for nothing else. */
 function isPayable(a, chain) {
     if (a?.scheme !== 'exact' || a.network !== chain.id || typeof a.asset !== 'string') return false;
+    if (chain.token) return a.asset === chain.token;
     const extra = a.extra ?? {};
     if (chain.mint)
         // The service pays the network fee. This wallet pays one recipient, which has a USDC account already.
@@ -292,7 +309,8 @@ function proposeX402(state, args, now, perHour) {
     if (asset === 'sol:USDC') {
         solanaAddress(payTo);
         requireThat(solanaAddress(extra.feePayer) !== state.grant.sol, 'invalid_address');
-    } else baseAddress(payTo);
+    } else if (asset === 'near:USDC') nearAddress(payTo);
+    else baseAddress(payTo);
     const { origin } = new URL(offer.resource.url);
     return enter(state, { order: args.order, origin, payTo, asset, amount }, now, perHour, offer);
 }

@@ -13,6 +13,7 @@ import {
 } from '@concordium/web-sdk';
 import { Cbor, CborAccountAddress, TokenAmount, TokenId, TokenOperationType } from '@concordium/web-sdk/plt';
 import { isAddress, parseAddress } from '@shared/evm/signing';
+import { isNearAddress } from '@shared/near/wire';
 import { isSolanaAddress } from '@shared/solana/wire';
 import { keepFirstAccounts } from '@shared/usdc';
 import { isUsdc, Offer, readUsdcOutcome } from './usdc';
@@ -39,6 +40,8 @@ export type LiveGrant = {
     base?: string;
     /** The account that pays USDC on Solana. */
     sol?: string;
+    /** The account that pays USDC on NEAR. */
+    near?: string;
     paused?: boolean;
 };
 export type LiveOrder = {
@@ -205,7 +208,7 @@ export async function findRequests(): Promise<LiveRequest[]> {
 /** Each Concordium account has many addresses. */
 export const sameAccount = (a: string, b: string) => {
     if (isAddress(a) || isAddress(b)) return a.toLowerCase() === b.toLowerCase();
-    return isSolanaAddress(a) || isSolanaAddress(b)
+    return [a, b].some((value) => isSolanaAddress(value) || isNearAddress(value))
         ? a === b
         : AccountAddress.isAlias(AccountAddress.fromBase58(a), AccountAddress.fromBase58(b));
 };
@@ -243,7 +246,7 @@ export async function callCompanion(
                     `${other.grant?.name} already pays from this account. Each agent needs its own account.`
                 );
             const { snapshot } = await ask();
-            if (grant.base || grant.sol) await rememberPayer(grant);
+            if (grant.base || grant.sol || grant.near) await rememberPayer(grant);
             await save(list.map((c) => (c.id === id ? { ...c, grant } : c)));
             return snapshot;
         });
@@ -279,7 +282,7 @@ export function parseRecipients(text: string) {
         .filter(Boolean)
         .map((value) => {
             try {
-                if (isSolanaAddress(value)) return value;
+                if (isSolanaAddress(value) || isNearAddress(value)) return value;
                 return value.startsWith('0x') ? parseAddress(value) : AccountAddress.fromBase58(value).address;
             } catch {
                 throw new Error(`This is not a valid address: ${value}`);

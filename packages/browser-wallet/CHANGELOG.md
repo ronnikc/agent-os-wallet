@@ -2,6 +2,13 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.7.0
+
+### Added
+
+-   USDC on NEAR Testnet: balance, receive, send, limits for agents, and `pay_x402`. The agent signs a permission for one exact transfer, and the service that is paid sends it and pays the network fee.
+-   Sending USDC to an account on NEAR that does not exist yet opens and registers it, so that the agent can pay from it.
+
 ## 0.6.1
 
 -   The agent sees the network fee of a CCD payment and the largest payment that still fits with it. A refusal because of the fee alone has its own reason, `network_fee_over_limit`.

@@ -152,6 +152,7 @@ function Account({ network, holders }: ViewProps) {
                         <Text.Capture>
                             {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
+                        {balance?.closed && <Text.Capture>{t('closed', { coin: network.coin })}</Text.Capture>}
                         {isAgent && <Text.Capture>{t('agentNote')}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
@@ -229,7 +230,10 @@ function Account({ network, holders }: ViewProps) {
                                 coin: network.coin,
                             })}
                         />
-                        {prepared.opens && <Text.Capture>{t('opens')}</Text.Capture>}
+                        {prepared.opens && (
+                            <Text.Capture>{t(network.kind === 'near' ? 'registers' : 'opens')}</Text.Capture>
+                        )}
+                        {prepared.first && <Text.Capture>{t('first')}</Text.Capture>}
                         <Text.Capture>{t('final')}</Text.Capture>
                         {problem}
                     </Card>

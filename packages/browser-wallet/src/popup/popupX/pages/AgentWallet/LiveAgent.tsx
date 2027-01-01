@@ -50,6 +50,7 @@ import {
     assetName,
     assetTitle,
     checkUsdc,
+    openBefore,
     isUsdc,
     networkOf,
     payerOf,
@@ -227,7 +228,8 @@ function UsdcExplorerLink({ genesisHash, order }: { genesisHash: string; order: 
 }
 
 /** The same approval for USDC. The wallet signs, the agent hands the payment to the shop. */
-function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: ReviewProps) {
+function ReviewUsdc({ agent, order, earlier, unfamiliar, grant, send, done, onBusy }: ReviewProps & { agent: string }) {
+    const client = useAtomValue(grpcClientAtom);
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
     const seed = useDecryptedSeedPhrase();
     const { busy, error, guarded } = useGuard(onBusy);
@@ -235,6 +237,10 @@ function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: R
         guarded(() =>
             exclusive(async () => {
                 if (!seed) throw new Error('The payer account is not ready. Try again in a moment.');
+                const open = openBefore(order, (await send('status')).orders);
+                const over = await Promise.all(open.map((o) => settle(agent, client, o)));
+                if (over.some((state) => !state))
+                    throw new Error('The last payment on NEAR is still open. Try again in a minute.');
                 const accounts = await agentAccounts(seed, grant.payer);
                 const sign = await checkUsdc(genesisHash, order, grant);
                 await send('claim', { id: order.id, fee: '0' });
@@ -491,7 +497,7 @@ function LiveAgent(props: AgentProps) {
         return () => {
             stopped = true;
         };
-    }, [chains, grant?.base, grant?.sol, usdcAssets, view === 'home', state?.orders[0]?.status]);
+    }, [chains, grant?.base, grant?.sol, grant?.near, usdcAssets, view === 'home', state?.orders[0]?.status]);
 
     function go(page: View) {
         setView(page);
@@ -1446,6 +1452,7 @@ function LiveAgent(props: AgentProps) {
                     grant && (
                         <Approval
                             key={selected.id}
+                            agent={id as string}
                             order={selected}
                             earlier={paidBefore(selected, state?.orders)}
                             unfamiliar={Boolean(remote) && !grant.rules.recipients && !known(selected, state?.orders)}

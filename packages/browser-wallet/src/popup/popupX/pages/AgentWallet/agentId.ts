@@ -267,6 +267,7 @@ export async function registerKey(
     network: UsdcNetwork,
     account: Account
 ) {
+    if (network.kind === 'near') throw new Error('Accounts on NEAR cannot be linked yet.');
     const on = keyOn(network, account);
     const { namespace } = on.key;
     const other = (await loadIds(id.network)).find(

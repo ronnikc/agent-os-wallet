@@ -10,6 +10,7 @@ import {
     loadTransfers,
     prepareTransfer,
     sendTransfer,
+    nearTestnet,
     solanaDevnet,
     usdcNetworks,
     xdcApothem,
@@ -106,7 +107,7 @@ beforeEach(() => {
 const prepare = (to = shop, amount = 1_000_000n) => prepareTransfer(baseSepolia, owner.address, to, amount);
 
 test('USDC is offered on test networks only, until the Mainnet test', () => {
-    expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem, solanaDevnet]);
+    expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem, solanaDevnet, nearTestnet]);
     expect(usdcNetworks(mainnet.genesisHash)).toEqual([]);
     expect(usdcNetworks(undefined)).toEqual([]);
 });

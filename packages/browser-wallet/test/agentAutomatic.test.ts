@@ -5,6 +5,7 @@ import { Cbor, TokenAmount, TokenId } from '@concordium/web-sdk/plt';
 import { generateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { mainnet, testnet } from '@shared/constants/networkConfiguration';
+import nearVectors from './nearVectors.json';
 import vectors from './solanaVectors.json';
 
 const payer = '4inf4g36xDEQmjxDbbkqeHD2HNg9v7dohXUDH5S9en4Th53kxm';
@@ -49,6 +50,27 @@ const answerBase = (contract: string, method: string, params: { to: string; data
     if (data.startsWith('0x70a08231')) return hex(base.balance);
     const here = !base.only || base.only === `${to}:${data.slice(34, 74)}`;
     return hex(here && base.used.has(data.slice(-64)) ? 1 : 0);
+};
+/** NEAR Testnet. The key of the agent remembers the number of its last permission. */
+const nearChain = { height: 4000, keys: [] as [number, number][], held: [] as [number, string][], open: true };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const answerNear = (p: any) => {
+    const height = p.block_id ?? nearChain.height;
+    const last = <T>(list: [number, T][]) => list.filter(([from]) => from <= height).pop()?.[1];
+    const bytes = (value: unknown) => ({ result: [...Buffer.from(JSON.stringify(value))] });
+    if (p.request_type === 'view_account') return { amount: '1' };
+    if (p.request_type === 'view_access_key')
+        return nearChain.open
+            ? {
+                  nonce: last(nearChain.keys),
+                  permission: 'FullAccess',
+                  block_height: height,
+                  block_hash: nearVectors.blockHash,
+              }
+            : { error: 'access key does not exist while viewing' };
+    if (p.method_name === 'ft_balance_of') return bytes(last(nearChain.held) ?? '0');
+    const { account_id: account } = JSON.parse(Buffer.from(p.args_base64, 'base64').toString());
+    return bytes(account === 'unknown.testnet' ? null : { total: '1' });
 };
 /** Solana Devnet, where only the holders have an account for USDC. */
 const solanaChain = { holders: [] as string[], collected: '' };
@@ -321,6 +343,10 @@ describe('automatic agent payments', () => {
                 const result = answerSolana(await import('@shared/solana/wire'), method, params);
                 return { json: async () => ({ result }) } as Response;
             }
+            if (/^https:\/\/(archival-)?rpc\.testnet\.fastnear\.com$/.test(String(url)))
+                return {
+                    json: async () => ({ result: answerNear(JSON.parse(String(init?.body)).params) }),
+                } as Response;
             const contract = servers[String(url)];
             if (base.down || !contract) throw new Error('offline');
             const { method, params } = JSON.parse(String(init?.body));
@@ -870,6 +896,48 @@ describe('automatic agent payments', () => {
             expect((await settled(id)).status).toBe('finalized');
             expect(JSON.stringify(store)).not.toContain(Buffer.from(privateKey).toString('hex'));
         }, 20000);
+
+        test('payments on NEAR come one at a time, and are paid once the shop used the permission', async () => {
+            const wire = await import('@shared/near/wire');
+            const own = wire.deriveNearAccount(seed, 1);
+            const profile = { ...grant({ assets: { 'near:USDC': dollars }, recipients: null }), near: own.address };
+            ({ epoch } = await live.callCompanion('local:main', 'configure', { epoch, profile }));
+            await turnOn();
+            Object.assign(nearChain, { height: 4000, keys: [[1, 7]], held: [[1, '50000000']], open: false });
+            const change = { network: 'near:testnet', asset: nearVectors.contract, payTo: 'shop.testnet', extra: {} };
+            expect(await answered(await order('closed', change))).toMatchObject({ reason: 'insufficient_funds' });
+            nearChain.open = true;
+            const unknown = await order('zero', { ...change, payTo: 'unknown.testnet' });
+            expect(await answered(unknown)).toMatchObject({ status: 'declined', reason: 'unknown_recipient' });
+            const id = await order('one', change);
+            const signed = await answered(id);
+            const raw = open(signed.payment_signature).payload.signedDelegateAction;
+            const { nonce, lastBlock } = wire.readDelegate(raw);
+            // The shop allows 300 seconds. One second counts as one block, and servers can be a little apart.
+            expect(lastBlock).toBe(4297);
+            expect(Math.floor(nonce / 1000000)).toBe(3999);
+            const call = wire.transferCall('shop.testnet', BigInt(1000000), BigInt(30) * BigInt(10) ** BigInt(12));
+            const from = own.address;
+            expect(wire.signDelegate({ from, contract: nearVectors.contract, call, nonce, lastBlock }, own).raw).toBe(
+                raw
+            );
+            // A second permission would end the first one, so it waits.
+            const second = await order('two', change);
+            await new Promise((resolve) => {
+                setTimeout(resolve, 2500);
+            });
+            expect((await status(second)).status).toBe('pending');
+            nearChain.keys.push([4010, nonce]);
+            nearChain.held.push([4011, '49000000']);
+            nearChain.height = 4020;
+            expect((await settled(id)).status).toBe('finalized');
+            const next = await answered(second);
+            expect(next.status).toBe('submitted');
+            expect(wire.readDelegate(open(next.payment_signature).payload.signedDelegateAction).nonce).toBeGreaterThan(
+                nonce
+            );
+            expect(JSON.stringify(store)).not.toContain(Buffer.from(own.privateKey).toString('hex'));
+        }, 30000);
 
         test.each([
             ['another network', { asset: 'xdc:USDC' }],
