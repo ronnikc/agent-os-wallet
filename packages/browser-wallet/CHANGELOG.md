@@ -8,6 +8,7 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 
 -   Run next to Concordium's own wallet. Each answers only its own websites. **Always use this wallet** on the page of connected sites gives Concordium websites this one.
 -   Websites find the wallet as `window.agentOsWallet`, with the event `agentOsWallet#initialized`.
+-   Sign new Agent Cards with a second, quantum-safe key (ML-DSA-65) from the same recovery phrase. It puts the key on record for later and does not protect the account yet.
 
 ### Changed
 

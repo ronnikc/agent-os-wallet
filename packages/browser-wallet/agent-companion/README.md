@@ -36,6 +36,18 @@ An Agent ID is a token in the Concordium Agent Registry (CIS-8004). It shows pub
 -   The name, the card and both addresses are public. Limits and payments are not. An Agent ID cannot be deleted.
 -   The ID does not limit spending. The permissions in the wallet do. The agent sees its ID in `get_budget`.
 
+### Second signature on the Agent Card
+
+Concordium accounts use Ed25519. [NIST](https://csrc.nist.gov/projects/crypto-transitions/timelines) deprecated it in December 2026, because future computers could break it. The wallet therefore has a second key for each owner account, of the new type ML-DSA-65 (FIPS 204), and signs every new Agent Card with both keys.
+
+-   The key comes from the recovery phrase: HKDF-SHA-256 over the 64-byte BIP-39 seed, with the salt `agent-os-wallet:1` and the info `ML-DSA-65:` followed by the account address. The same phrase gives the same key in every installation.
+-   The card ends with a `proof` of version 1. It holds the public key, its SHA-256 and both signatures. Both keys sign a text with the DID, the owner, the SHA-256 of the key and the SHA-256 of the card without `proof`.
+-   The registry stores the hash of the card. So there is a dated public record of which new key belongs to the owner.
+-   It does **not** protect the account, the payments or the Concordium ID. Those move to new keys only when the chain supports them.
+-   Agent IDs minted before this version keep their old card.
+
+To check a card, take the JSON, remove `proof`, and build the text as in `src/popup/popupX/pages/AgentWallet/postQuantum.ts`. The library is [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum). It has not been audited independently. The key and the signatures were also compared with OpenSSL 3.5.
+
 ### Automatic payments
 
 By default every payment needs a click. Under **Change limits** or **Edit limits**, set **When the agent wants to pay** to **Pay automatically within the limits**. The wallet then asks for the passcode and pays each request that fits.
