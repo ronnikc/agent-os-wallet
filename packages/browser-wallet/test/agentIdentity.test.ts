@@ -43,6 +43,8 @@ const secret = { owner: '11'.repeat(32), payer: '22'.repeat(32), sponsor: '33'.r
 const owner = '4QvZXeKbWf1GYVSBuKnpPmFnfU9VB8eYQgSEPFh1JpFQc7kaih';
 const payer = '3S9daBAbLBN3UtvXQHcurkvBbNdFfDJteAKk8ZghUVENBtPfBg';
 const sponsor = officialRegistry.sponsor as string;
+// What contract_info of the registry reports for both networks. Do not take it from the profiles that are tested here.
+const liveModule = '0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb';
 const block = 'cd'.repeat(32);
 const bytesOf = (a: string) => Buffer.from(AccountAddress.toBuffer(AccountAddress.fromBase58(a))).toString('hex');
 
@@ -77,7 +79,7 @@ const chainHash = (tx: Transaction.Finalized) =>
 /** A registry with one token at most, which answers like the live contract. */
 function chain(registry = officialRegistry) {
     const state = {
-        module: registry.module,
+        module: liveModule,
         token: BigInt(6283),
         owner: '',
         payer: '',

@@ -28,13 +28,17 @@ export interface Registry {
     dashboard: string;
 }
 
+// Mainnet and Testnet run the same code since the upgrade of November 2026. Read it from a node (GetInstanceInfo) or from
+// the contract_info tool of the registry. CCDScan keeps showing the module that the contract was created with.
+const registryModule = '0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb';
+
 // A profile is a build-time choice. Never select a parser based on the size of an untrusted response.
 export const officialRegistry: Registry = {
     network: 'mainnet',
     genesis: '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478',
     index: BigInt(10082),
     subindex: BigInt(0),
-    module: 'ba03e95330de2ad70cb8551d132bc7afe291b22068172a44e3a00dc09b63855f',
+    module: registryModule,
     nonceEncoding: 'tagged',
     sponsor: '3z9dkoTnLi2HEZvjnmKrMec2Gk2NKcEhdi4PugDWzP4GQtZiFa',
     dashboard: 'https://agent-registry.concordium.com/dashboard',
@@ -45,7 +49,7 @@ export const testnetRegistry: Registry = {
     genesis: '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796',
     index: BigInt(12802),
     subindex: BigInt(0),
-    module: 'e69e11feec4a46c9167be3b08ff7ea9f7b1cf294499ae7adecbe8d6de4ce3c8e',
+    module: registryModule,
     nonceEncoding: 'tagged',
     dashboard: 'https://testnet-agent-registry.concordium.com/dashboard',
 };
