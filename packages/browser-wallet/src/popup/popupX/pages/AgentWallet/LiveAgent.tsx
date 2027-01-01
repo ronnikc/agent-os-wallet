@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAtomValue } from 'jotai';
 import { AccountAddress, AccountInfo, CcdAmount } from '@concordium/web-sdk';
@@ -6,8 +6,11 @@ import { grpcClientAtom, networkConfigurationAtom } from '@popup/store/settings'
 import { InternalMessageType } from '@messaging';
 import { popupMessageHandler } from '@popup/shared/message-handler';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
+import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import { useGetTransactionFee, useTransactionSubmit } from '@popup/shared/utils/transaction-helpers';
 import { mainnet } from '@shared/constants/networkConfiguration';
+import { accountIndex, baseNetwork, getBalance, USDC_DECIMALS } from '@shared/evm/base';
+import { deriveEvmAccount, parseAddress } from '@shared/evm/signing';
 import { allowHost, hostReady } from './host';
 import {
     AutomaticRequest,
@@ -27,6 +30,7 @@ import {
     paymentTransaction,
     preflight,
     release,
+    sameAccount,
     settle,
     Transport,
     viaRelay,
@@ -37,6 +41,7 @@ import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
 import { registryOf } from './registry';
 import { Amount, Robot, Row } from './parts';
+import { assetName, checkUsdc, isUsdc, signUsdc, USDC } from './usdc';
 
 const views = {
     identity: 'Agent ID',
@@ -64,20 +69,20 @@ const statusText: Record<LiveOrder['status'], string> = {
     cancelled: 'Cancelled',
     expired: 'Expired',
 };
+const statusOf = (o: LiveOrder) =>
+    isUsdc(o) && o.status === 'submitted' ? 'Signed, waiting for the service' : statusText[o.status];
 const reasonText: Record<string, string> = {
     rejected: 'The chain rejected the transaction. The network fee may have been charged.',
-    not_included: 'The transaction expired before it reached a block.',
+    not_included: 'It expired before it reached a block.',
     not_signed: 'The payment was stopped before it was sent.',
     over_limit: 'The payment and its network fee are above a limit.',
     insufficient_funds: 'The account does not hold enough for the payment and the network fee.',
     unknown_recipient: 'The recipient account does not exist on this network or is not allowed.',
 };
 const microCcd = (amount: CcdAmount.Type) => `${fromUnits(amount.microCcdAmount.toString(), 6)} CCD`;
-const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${o.asset}`;
+const amountText = (o: LiveOrder) => `${fromUnits(o.amount, o.decimals)} ${assetName(o.asset)}`;
 const DAY = 86400000;
-// Each account has many addresses.
-const sameRecipient = (a: LiveOrder, b: LiveOrder) =>
-    AccountAddress.isAlias(AccountAddress.fromBase58(a.payTo), AccountAddress.fromBase58(b.payTo));
+const sameRecipient = (a: LiveOrder, b: LiveOrder) => sameAccount(a.payTo, b.payTo);
 const known = (order: LiveOrder, orders: LiveOrder[] = []) =>
     orders.some((o) => o.id !== order.id && o.status === 'finalized' && sameRecipient(o, order));
 /** An agent or a relay can ask twice for the same purchase under another order ID. Only the owner can tell. */
@@ -108,6 +113,8 @@ const blank = (decimals: number): Draft => ({ per: '0', daily: '0', total: '0', 
 const starter: Draft = { per: '100', daily: '500', total: '2000', count: '10', decimals: 6 };
 // Nobody checks an automatic payment first, so start with the cost of a few small ones.
 const automaticStarter: Draft = { ...starter, per: '10', daily: '50', total: '100' };
+// Most x402 services cost a few cents.
+const usdcStarter: Draft = { per: '1', daily: '5', total: '20', count: '20', decimals: USDC_DECIMALS };
 const toDraft = (c: LiveCaps): Draft => ({
     per: fromUnits(c.per, c.decimals),
     daily: fromUnits(c.daily, c.decimals),
@@ -120,7 +127,9 @@ function toCaps(asset: string, d: Draft): LiveCaps {
     const daily = toUnits(d.daily || '0', d.decimals);
     const total = toUnits(d.total || '0', d.decimals);
     if (BigInt(per) > BigInt(daily) || BigInt(daily) > BigInt(total) || !/^\d{1,3}$/.test(d.count))
-        throw new Error(`Check the ${asset} limits. Per payment ≤ daily ≤ lifetime, and up to 999 payments a day.`);
+        throw new Error(
+            `Check the ${assetName(asset)} limits. Per payment ≤ daily ≤ lifetime, and up to 999 payments a day.`
+        );
     return { decimals: d.decimals, per, daily, total, count: Number(d.count) };
 }
 
@@ -159,18 +168,11 @@ type ReviewProps = {
     done: (state?: LiveState) => void;
     onBusy: (busy: boolean) => void;
 };
-/** Mounted per order, so a refresh can never swap the payment under the approve button. */
-function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }: ReviewProps) {
-    const client = useAtomValue(grpcClientAtom);
-    const network = useAtomValue(networkConfigurationAtom);
-    const transaction = useRef(paymentTransaction(order)).current;
-    const fee = useGetTransactionFee()(transaction.type, transaction.payload);
-    const submit = useTransactionSubmit(AccountAddress.fromBase58(payer), transaction.type);
-    const key = usePrivateKey(payer);
+/** One step at a time, with its progress and its error. */
+function useGuard(onBusy: (busy: boolean) => void) {
     const locked = useRef(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-
     async function guarded(task: () => Promise<void>) {
         if (locked.current) return;
         locked.current = true;
@@ -187,6 +189,85 @@ function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }
             onBusy(false);
         }
     }
+    return { busy, error, guarded };
+}
+
+/** The same approval for USDC on Base. The wallet signs, the agent hands the payment to the shop. */
+function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: ReviewProps) {
+    const { genesisHash } = useAtomValue(networkConfigurationAtom);
+    const seed = useDecryptedSeedPhrase();
+    const { busy, error, guarded } = useGuard(onBusy);
+    const approve = () =>
+        guarded(() =>
+            exclusive(async () => {
+                if (!seed) throw new Error('The payer account is not ready. Try again in a moment.');
+                const network = await checkUsdc(genesisHash, order, grant);
+                await send('claim', { id: order.id, fee: '0' });
+                try {
+                    await send('signed', {
+                        id: order.id,
+                        ...signUsdc(network, order, deriveEvmAccount(seed, accountIndex.agent)),
+                    });
+                } catch {
+                    // If the companion did record the signature, it refuses this and the chain decides.
+                    await send('release', { id: order.id }).catch(() => undefined);
+                }
+                done(await send('status'));
+            })
+        );
+    return (
+        <>
+            <section className="aw-hero">
+                <small>{genesisHash === mainnet.genesisHash ? 'REAL FUNDS · BASE' : 'TEST MONEY · BASE SEPOLIA'}</small>
+                <h3>{amountText(order)}</h3>
+                <small>To</small>
+                <code>{order.payTo}</code>
+            </section>
+            <section>
+                <Row title="From">{short(order.payer)}</Row>
+                <Row title="Network fee">None, the shop pays it</Row>
+                <Row title="Order">{short(order.order)}</Row>
+                <Row title="Expires">{new Date(order.expires).toLocaleTimeString()}</Row>
+                <small>Service named by the agent. The wallet cannot verify it.</small>
+                <code>{order.origin}</code>
+            </section>
+            {earlier && (
+                <p role="alert">
+                    You already sent {amountText(earlier)} to this account at{' '}
+                    {new Date(earlier.created).toLocaleTimeString()}. Pay again only if you bought something twice.
+                </p>
+            )}
+            {unfamiliar && (
+                <p role="alert">
+                    You have no recent payment to this account. A relay passed this request on. Compare the address
+                    above with the one that the service shows you.
+                </p>
+            )}
+            <p>The agent gets a payment for exactly this amount and recipient. It cannot be reversed.</p>
+            {error && <p role="alert">{error}</p>}
+            <button type="button" className="aw-primary" disabled={busy || !seed} onClick={approve}>
+                {busy ? 'Signing…' : `Pay ${amountText(order)}`}
+            </button>
+            <button
+                type="button"
+                disabled={busy}
+                onClick={() => guarded(async () => done(await send('decline', { id: order.id })))}
+            >
+                Decline
+            </button>
+        </>
+    );
+}
+
+/** Mounted per order, so a refresh can never swap the payment under the approve button. */
+function Review({ order, earlier, unfamiliar, payer, grant, send, done, onBusy }: ReviewProps) {
+    const client = useAtomValue(grpcClientAtom);
+    const network = useAtomValue(networkConfigurationAtom);
+    const transaction = useRef(paymentTransaction(order)).current;
+    const fee = useGetTransactionFee()(transaction.type, transaction.payload);
+    const submit = useTransactionSubmit(AccountAddress.fromBase58(payer), transaction.type);
+    const key = usePrivateKey(payer);
+    const { busy, error, guarded } = useGuard(onBusy);
     const approve = () =>
         guarded(() =>
             exclusive(async () => {
@@ -317,6 +398,27 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
             stopped = true;
         };
     }, [client, holder, view === 'home', state?.epoch]);
+    const base = baseNetwork(network.genesisHash);
+    const seed = useDecryptedSeedPhrase();
+    /** The agent pays USDC from an account of its own, which comes from the same recovery phrase. */
+    const baseAccount = useMemo(
+        () => (base && seed ? deriveEvmAccount(seed, accountIndex.agent).address : undefined),
+        [base, seed]
+    );
+    const paysUsdc = Boolean(grant?.rules.assets[USDC]);
+    const [heldUsdc, setHeldUsdc] = useState<bigint>();
+    useEffect(() => {
+        let stopped = false;
+        setHeldUsdc(undefined);
+        if (base && grant?.base && paysUsdc && view === 'home')
+            getBalance(base, parseAddress(grant.base)).then(
+                ({ usdc }) => !stopped && setHeldUsdc(usdc),
+                () => undefined
+            );
+        return () => {
+            stopped = true;
+        };
+    }, [base, grant?.base, paysUsdc, view === 'home', state?.orders[0]?.status]);
 
     function go(page: View) {
         setView(page);
@@ -511,7 +613,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
-    const addable = heldTokens?.filter((t) => !limits[t.id]) ?? [];
+    const addable = [...(baseAccount ? [{ id: USDC, decimals: USDC_DECIMALS }] : []), ...(heldTokens ?? [])].filter(
+        (t) => !limits[t.id]
+    );
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
 
@@ -709,7 +813,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             Asset
                             <select value={asset} onChange={(e) => setAsset(e.target.value)}>
                                 {Object.keys(limits).map((a) => (
-                                    <option key={a}>{a}</option>
+                                    <option key={a} value={a}>
+                                        {assetName(a)}
+                                    </option>
                                 ))}
                             </select>
                         </label>
@@ -735,13 +841,18 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     onChange={(e) => {
                                         const token = addable.find((t) => t.id === e.target.value);
                                         if (!token) return;
-                                        setLimits({ ...limits, [token.id]: blank(token.decimals) });
+                                        setLimits({
+                                            ...limits,
+                                            [token.id]: token.id === USDC ? usdcStarter : blank(token.decimals),
+                                        });
                                         setAsset(token.id);
                                     }}
                                 >
-                                    <option value="">Choose a token held by the payer</option>
+                                    <option value="">Choose a token</option>
                                     {addable.map((t) => (
-                                        <option key={t.id}>{t.id}</option>
+                                        <option key={t.id} value={t.id}>
+                                            {t.id === USDC ? `USDC on ${base?.name}` : t.id}
+                                        </option>
                                     ))}
                                 </select>
                             </label>
@@ -764,7 +875,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         )}
                         {!anyone && (
                             <label>
-                                Concordium addresses, comma separated
+                                Addresses, comma separated
                                 <input value={list} onChange={(e) => setList(e.target.value)} />
                             </label>
                         )}
@@ -823,13 +934,13 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 {Object.entries(rules.assets).map(([a, c]) => (
                                     <React.Fragment key={a}>
                                         <Row title="Per payment, up to">
-                                            {fromUnits(c.per, c.decimals)} {a}
+                                            {fromUnits(c.per, c.decimals)} {assetName(a)}
                                         </Row>
                                         <Row title="Per day, up to">
-                                            {fromUnits(c.daily, c.decimals)} {a} · {c.count} payments
+                                            {fromUnits(c.daily, c.decimals)} {assetName(a)} · {c.count} payments
                                         </Row>
                                         <Row title="In total, up to">
-                                            {fromUnits(c.total, c.decimals)} {a}
+                                            {fromUnits(c.total, c.decimals)} {assetName(a)}
                                         </Row>
                                     </React.Fragment>
                                 ))}
@@ -887,6 +998,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                             client: agent,
                                             rules,
                                             ...(agentId ? { agentId } : {}),
+                                            ...(rules.assets[USDC] ? { base: baseAccount } : {}),
                                         },
                                     });
                                     if (joining)
@@ -975,6 +1087,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
                             {info && <Row title="CCD available">{microCcd(info.accountAvailableBalance)}</Row>}
+                            {heldUsdc !== undefined && (
+                                <Row title={`USDC on ${base?.name}`}>{fromUnits(String(heldUsdc), USDC_DECIMALS)}</Row>
+                            )}
                             {relay.connected && !relay.connected.ended && (
                                 <Row title={`Through ${new URL(relay.connected.url).host}`}>
                                     {relay.connected.online ? 'Connected' : 'Connecting…'}
@@ -994,7 +1109,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 )}
                             </Row>
                             {Object.entries(grant.rules.assets).map(([a, c]) => (
-                                <Row title={`${a} today`} key={a}>
+                                <Row title={`${assetName(a)} today`} key={a}>
                                     {fromUnits(state?.books[a]?.today ?? '0', c.decimals)} /{' '}
                                     {fromUnits(c.daily, c.decimals)}
                                 </Row>
@@ -1054,11 +1169,12 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         </>
                     )
                 );
-            case 'review':
+            case 'review': {
+                const Approval = selected && isUsdc(selected) ? ReviewUsdc : Review;
                 return (
                     selected &&
                     grant && (
-                        <Review
+                        <Approval
                             key={selected.id}
                             order={selected}
                             earlier={paidBefore(selected, state?.orders)}
@@ -1078,25 +1194,35 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         />
                     )
                 );
+            }
             case 'receipt':
                 return (
                     selected && (
                         <>
                             <section className="aw-hero">
-                                <small>{statusText[selected.status].toUpperCase()}</small>
+                                <small>{statusOf(selected).toUpperCase()}</small>
                                 <h3>{amountText(selected)}</h3>
                                 <code>{selected.payTo}</code>
                             </section>
                             <section>
                                 <Row title="Payer">{short(selected.payer)}</Row>
                                 <Row title="Order">{short(selected.order)}</Row>
-                                {selected.fee && (
+                                {selected.fee && !isUsdc(selected) && (
                                     <Row title={selected.status === 'finalized' ? 'Network fee' : 'Network fee, up to'}>
                                         <Fee value={BigInt(selected.fee)} />
                                     </Row>
                                 )}
                                 <small>{selected.origin}</small>
-                                {selected.hash && (
+                                {isUsdc(selected) && base && selected.hash && (
+                                    <a
+                                        href={`${base.explorer}/address/${selected.payer}#tokentxns`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        View the account on BaseScan ↗
+                                    </a>
+                                )}
+                                {selected.hash && !isUsdc(selected) && (
                                     <>
                                         <small>Transaction</small>
                                         <code>{selected.hash}</code>
@@ -1111,7 +1237,14 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 )}
                                 {selected.reason && <p>{reasonText[selected.reason] ?? selected.reason}</p>}
                             </section>
-                            {selected.status === 'submitted' && (
+                            {selected.status === 'submitted' && isUsdc(selected) && (
+                                <p>
+                                    The agent has the signed payment and hands it to the service. If the service does
+                                    not collect it, the amount returns to your limits about half an hour after it
+                                    expired.
+                                </p>
+                            )}
+                            {selected.status === 'submitted' && !isUsdc(selected) && (
                                 <p>Do not pay again. The wallet keeps checking and updates this page.</p>
                             )}
                             {selected.status === 'approved' && (
@@ -1135,7 +1268,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         {!state?.orders.length && <p>No payments yet.</p>}
                         {state?.orders.map((o) => (
                             <button type="button" key={o.id} onClick={() => show(o)}>
-                                <Row title={statusText[o.status]}>{amountText(o)}</Row>
+                                <Row title={statusOf(o)}>{amountText(o)}</Row>
                                 <small>{o.origin}</small>
                             </button>
                         ))}

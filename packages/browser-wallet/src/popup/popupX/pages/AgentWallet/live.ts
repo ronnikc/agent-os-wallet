@@ -12,6 +12,8 @@ import {
     TransactionStatusEnum,
 } from '@concordium/web-sdk';
 import { Cbor, CborAccountAddress, TokenAmount, TokenId, TokenOperationType } from '@concordium/web-sdk/plt';
+import { isAddress, parseAddress } from '@shared/evm/signing';
+import { isUsdc, Offer, readUsdcOutcome } from './usdc';
 import { relayRequest } from './relay';
 
 export type LiveCaps = { decimals: number; per: string; daily: string; total: string; count: number };
@@ -31,6 +33,8 @@ export type LiveGrant = {
     client: string;
     rules: LiveRules;
     agentId?: LiveAgentId;
+    /** The account on Base that pays USDC. */
+    base?: string;
     paused?: boolean;
 };
 export type LiveOrder = {
@@ -51,6 +55,8 @@ export type LiveOrder = {
     expiry?: number;
     block?: string;
     reason?: string;
+    /** Only for USDC: the price of the shop. */
+    offer?: Offer;
 };
 export type LiveState = {
     client: string;
@@ -165,14 +171,20 @@ export function parseRecipients(text: string) {
         .filter(Boolean)
         .map((value) => {
             try {
-                return AccountAddress.fromBase58(value).address;
+                return value.startsWith('0x') ? parseAddress(value) : AccountAddress.fromBase58(value).address;
             } catch {
-                throw new Error(`This is not a Concordium address: ${value}`);
+                throw new Error(`This is not a valid address: ${value}`);
             }
         });
     if (!list.length) throw new Error('Add at least one recipient or allow any recipient.');
     return list;
 }
+
+/** Each Concordium account has many addresses. */
+export const sameAccount = (a: string, b: string) =>
+    isAddress(a) || isAddress(b)
+        ? a.toLowerCase() === b.toLowerCase()
+        : AccountAddress.isAlias(AccountAddress.fromBase58(a), AccountAddress.fromBase58(b));
 
 /** Build the transfer only from the order on screen. The agent cannot supply a payload, a memo or a contract call. */
 export function paymentTransaction(order: LiveOrder): {
@@ -235,10 +247,7 @@ export async function preflight(
     const sender = AccountAddress.fromBase58(payer);
     const recipient = AccountAddress.fromBase58(order.payTo);
     if (AccountAddress.isAlias(sender, recipient)) throw new Error('The payer and the recipient are the same account.');
-    if (
-        rules.recipients &&
-        !rules.recipients.some((r) => AccountAddress.isAlias(AccountAddress.fromBase58(r), recipient))
-    )
+    if (rules.recipients && !rules.recipients.some((r) => sameAccount(r, recipient.address)))
         throw refusal('You have not allowed this recipient.', 'unknown_recipient');
     const { genesisBlock } = await client.getConsensusStatus();
     if (genesisBlock.toString() !== genesisHash) throw new Error('The node is on another network.');
@@ -302,7 +311,7 @@ export const reserve = (order: LiveOrder, fee: CcdAmount.Type, { rules, network,
         };
         const all = [...paid, entry];
         const today = all.filter((s) => s.day === entry.day);
-        [order.asset, 'CCD'].forEach((asset) => {
+        (isUsdc(order) ? [order.asset] : [order.asset, 'CCD']).forEach((asset) => {
             const caps = rules.assets[asset];
             const used = (list: Spent[]) =>
                 sum(list, (s) => (s.asset === asset ? s.amount : '0')) +
@@ -388,7 +397,7 @@ export async function readOutcome(
 
 /** Report the final result of a sent payment, if the chain has one. */
 export async function settle(client: ConcordiumGRPCClient, order: LiveOrder, transport?: Transport) {
-    const result = await readOutcome(client, order);
+    const result = await (isUsdc(order) ? readUsdcOutcome(order) : readOutcome(client, order));
     if (!result) return undefined;
     const next = await callCompanion('settle', { id: order.id, ...result }, transport);
     if (result.outcome !== 'finalized') await giveBack(order, result.outcome === 'rejected');

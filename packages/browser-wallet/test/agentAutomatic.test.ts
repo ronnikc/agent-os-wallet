@@ -24,6 +24,24 @@ const node = {
     down: false,
     result: 'transfer' as 'transfer' | 'failed' | 'open' | 'lost',
 };
+/** Base Sepolia. Everything but the USDC contract is a wrong address here. */
+const usdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const service = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
+const base = { balance: BigInt(0), used: new Set<string>(), final: 0, down: false };
+const answerBase = (method: string, params: { to: string; data: string }[] & string[]) => {
+    const hex = (n: bigint | number) => `0x${n.toString(16)}`;
+    if (method === 'eth_getBalance') return hex(0);
+    if (method === 'eth_getBlockByNumber')
+        return {
+            number: '0x10',
+            hash: `0x${'ef'.repeat(32)}`,
+            timestamp: hex(params[0] === 'finalized' ? base.final : 1),
+        };
+    const [{ to, data }] = params;
+    if (method !== 'eth_call' || to !== usdc) throw new Error(`unexpected ${method}`);
+    if (data.startsWith('0x70a08231')) return hex(base.balance);
+    return hex(base.used.has(data.slice(-64)) ? 1 : 0);
+};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mocked = (value: unknown) => value as any;
 const notFound = () => Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
@@ -128,6 +146,7 @@ describe('automatic agent payments', () => {
     let ask: (request: unknown) => Promise<{ active: boolean; ended?: string; error?: string }>;
     let key: string;
     let encrypted: unknown;
+    let seed: string;
     let epoch: number;
 
     beforeAll(async () => {
@@ -135,7 +154,7 @@ describe('automatic agent payments', () => {
         const { encrypt } = await import('@shared/utils/crypto');
         const phrase = generateMnemonic(wordlist, 256);
         encrypted = await encrypt(phrase, passcode);
-        const seed = Buffer.from(mnemonicToSeedSync(phrase)).toString('hex');
+        seed = Buffer.from(mnemonicToSeedSync(phrase)).toString('hex');
         key = ConcordiumHdWallet.fromHex(seed, 'Testnet').getAccountSigningKey(0, 0, 1).toString('hex');
     });
     const agent = async (op: string, args: unknown = {}) => app.dispatch({ role: 'agent', op, args });
@@ -257,6 +276,12 @@ describe('automatic agent payments', () => {
             new Promise((resolve) => {
                 handler(mocked({ payload }), mocked({}), resolve);
             });
+        Object.assign(base, { balance: BigInt(50000000), used: new Set(), final: 0, down: false });
+        globalThis.fetch = jest.fn(async (url, init) => {
+            if (base.down || url !== 'https://sepolia.base.org') throw new Error('offline');
+            const { method, params } = JSON.parse(String(init?.body));
+            return { json: async () => ({ result: answerBase(method, params) }) } as Response;
+        });
         ({ epoch } = await live.callCompanion('pair'));
         await allow();
     });
@@ -491,5 +516,178 @@ describe('automatic agent payments', () => {
         ).toBe('');
         expect((await settled(await buy('closed'))).status).toBe('finalized');
         clock.mockRestore();
+    });
+
+    describe('in USDC on Base', () => {
+        const dollars = { decimals: 6, per: '1000000', daily: '2500000', total: '9000000', count: 9 };
+        const offer = {
+            scheme: 'exact',
+            network: 'eip155:84532',
+            asset: usdc,
+            amount: '1000000',
+            payTo: service,
+            maxTimeoutSeconds: 300,
+            extra: { name: 'USDC', version: '2' },
+        };
+        let evm: typeof import('@shared/evm/signing');
+        let account: import('@shared/evm/signing').EvmAccount;
+        const allowUsdc = async (rules = {}, from = account.address) => {
+            const profile = { ...grant({ assets: { 'base:USDC': dollars }, recipients: null, ...rules }), base: from };
+            ({ epoch } = await live.callCompanion('configure', { epoch, profile }));
+        };
+        const order = async (name: string, change = {}) => {
+            const price = {
+                x402Version: 2,
+                resource: { url: 'https://api.example/a' },
+                accepts: [{ ...offer, ...change }],
+            };
+            const { result, error } = await agent('pay_x402', {
+                order: name,
+                payment_required: Buffer.from(JSON.stringify(price)).toString('base64'),
+            });
+            if (error) throw new Error(error);
+            return result.id as string;
+        };
+        const answered = (id: string) =>
+            until(
+                () => status(id),
+                (o) => !['pending', 'approved'].includes(o.status)
+            );
+        const open = (header: string) => JSON.parse(Buffer.from(header, 'base64').toString());
+        const nonceOf = (header: string) => open(header).payload.authorization.nonce.slice(2);
+        beforeEach(async () => {
+            evm = await import('@shared/evm/signing');
+            account = evm.deriveEvmAccount(seed, 1);
+            await allowUsdc();
+        });
+
+        test('the agent gets a signed payment for exactly the price, and it is paid once the shop collected it', async () => {
+            await turnOn();
+            const id = await order('one');
+            const signed = await answered(id);
+            expect(signed.status).toBe('submitted');
+            const payment = open(signed.payment_signature);
+            const { authorization, signature } = payment.payload;
+            expect(payment).toMatchObject({
+                x402Version: 2,
+                accepted: offer,
+                resource: { url: 'https://api.example/a' },
+            });
+            expect(authorization).toMatchObject({ from: account.address, to: service, value: '1000000' });
+            const lasts = Number(authorization.validBefore) - Date.now() / 1000;
+            expect(lasts).toBeGreaterThan(280);
+            expect(lasts).toBeLessThanOrEqual(300);
+            // The signature is the one of the agent account for this text.
+            const domain = { name: 'USDC', version: '2', chainId: 84532, contract: usdc };
+            expect(signature).toBe(evm.signAuthorization(domain, authorization, account.privateKey));
+            // Not paid until the contract says so.
+            expect((await status(id)).status).toBe('submitted');
+            base.used.add(nonceOf(signed.payment_signature));
+            expect((await settled(id)).status).toBe('finalized');
+            expect(node.sent).toHaveLength(0);
+            // No key is in any storage, and none goes to the agent.
+            const secret = evm.toHex(account.privateKey).slice(2);
+            expect(JSON.stringify(store) + JSON.stringify(signed)).not.toContain(secret);
+        });
+
+        test('what is signed counts as spent, also while the shop has not collected it', async () => {
+            await turnOn();
+            const first = await answered(await order('one'));
+            const second = await answered(await order('two'));
+            expect(nonceOf(first.payment_signature)).not.toBe(nonceOf(second.payment_signature));
+            await expect(order('three')).rejects.toThrow('over_limit');
+            // The same order again returns the same payment.
+            expect((await status(await order('one'))).payment_signature).toBe(first.payment_signature);
+        });
+
+        test('a hostile journal cannot raise the limits or change the payment', async () => {
+            await turnOn();
+            await answered(await order('one'));
+            await answered(await order('two'));
+            await ask({ action: 'stop' });
+            // It claims that nothing was spent, and that every earlier payment was given back.
+            app.rewrite((j) => {
+                Object.values(j.accounts as Record<string, Record<string, unknown>>).forEach(
+                    (books) => delete books['base:USDC']
+                );
+                j.orders = {};
+            });
+            await turnOn();
+            expect(await answered(await order('three'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
+        });
+
+        test.each([
+            ['another recipient', { payTo: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }],
+            ['a higher amount', { amount: '900000' }],
+            ['a false token', { asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7f' }],
+            ['another network', { network: 'eip155:8453' }],
+            ['another name', { extra: { name: 'USD Coin', version: '2' } }],
+        ])('the wallet checks the price itself: %s', async (_, change) => {
+            const id = await order('one', { amount: '500000' });
+            app.rewrite((j) => {
+                const [o] = Object.values(j.orders as Record<string, { offer: { accepted: object } }>);
+                Object.assign(o.offer.accepted, change);
+            });
+            await turnOn();
+            await new Promise((resolve) => {
+                setTimeout(resolve, 120);
+            });
+            expect(await status(id)).toMatchObject({ status: 'pending' });
+            expect((await status(id)).payment_signature).toBeUndefined();
+        });
+
+        test('it comes back only after a final block proves that it expired unused', async () => {
+            await turnOn();
+            const id = await order('one');
+            const signed = await answered(id);
+            const { validBefore } = open(signed.payment_signature).payload.authorization;
+            base.final = Number(validBefore) + 30;
+            const wait = () =>
+                new Promise((resolve) => {
+                    setTimeout(resolve, 80);
+                });
+            await wait();
+            expect((await status(id)).status).toBe('submitted');
+            // A server that does not answer proves nothing.
+            base.down = true;
+            base.final = Number(validBefore) + 120;
+            await wait();
+            expect((await status(id)).status).toBe('submitted');
+            base.down = false;
+            expect(await settled(id)).toMatchObject({ status: 'failed', reason: 'not_included' });
+            expect((await answered(await order('two'))).status).toBe('submitted');
+            expect((await answered(await order('three'))).status).toBe('submitted');
+        });
+
+        test('refuses what the account or the recipient does not allow, and says why', async () => {
+            await turnOn();
+            base.balance = BigInt(999999);
+            expect(await answered(await order('one'))).toMatchObject({
+                status: 'declined',
+                reason: 'insufficient_funds',
+            });
+            base.balance = BigInt(5000000);
+            const typo = service.replace('C7', 'c7');
+            expect(await answered(await order('two', { payTo: typo }))).toMatchObject({ reason: 'unknown_recipient' });
+            expect(await answered(await order('three', { payTo: usdc }))).toMatchObject({
+                reason: 'unknown_recipient',
+            });
+            await ask({ action: 'stop' });
+            await allowUsdc({ recipients: [service] });
+            await turnOn();
+            expect((await answered(await order('four'))).status).toBe('submitted');
+            await expect(order('five', { payTo: owner })).rejects.toThrow('invalid_address');
+            await expect(order('six', { payTo: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' })).rejects.toThrow(
+                'recipient_blocked'
+            );
+        });
+
+        test('a limit for an account of another recovery phrase is refused', async () => {
+            await allowUsdc({}, service);
+            expect(await ask({ action: 'start', passcode })).toMatchObject({
+                active: false,
+                error: expect.stringContaining('not in this wallet'),
+            });
+        });
     });
 });

@@ -18,13 +18,15 @@ const forAgent = (o) => ({
     order: o.order,
     status: o.status,
     simulation: false,
-    network: policy.networks[o.network],
+    network: o.asset === policy.usdc ? policy.baseNetworks[o.network].id : policy.networks[o.network],
     asset: o.asset,
     amount: o.amount,
     decimals: o.decimals,
     payTo: o.payTo,
     ...(o.fee ? { networkFee: o.fee } : {}),
-    ...(o.hash ? { transaction: o.hash } : {}),
+    ...(o.hash && o.asset !== policy.usdc ? { transaction: o.hash } : {}),
+    // Whoever has this signature can collect exactly this payment, until it expires.
+    ...(o.payment ? { payment_signature: o.payment, usableUntil: o.expiry } : {}),
     ...(o.block ? { block: o.block } : {}),
     ...(o.reason ? { reason: o.reason } : {}),
 });
@@ -79,7 +81,7 @@ function service({ load, save, client, now = Date.now, perHour }) {
             ...(grant.agentId ? { agentId: grant.agentId } : {}),
             paused: Boolean(grant.paused),
             approval: approval(now()),
-            fees: 'Network fees are paid in CCD and count towards the daily and total CCD limits.',
+            fees: 'Network fees are paid in CCD and count towards the daily and total CCD limits. A payment with pay_x402 has no network fee.',
             recipients: grant.rules.recipients,
             expires: grant.rules.expires || null,
             assets: Object.entries(grant.rules.assets).map(([asset, caps]) => {
@@ -87,6 +89,9 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 const left = (limit, used) => String(units(limit) > units(used) ? units(limit) - units(used) : 0n);
                 return {
                     asset,
+                    ...(asset === policy.usdc
+                        ? { network: policy.baseNetworks[grant.network].id, payer: grant.base, tool: 'pay_x402' }
+                        : {}),
                     decimals: caps.decimals,
                     perPayment: caps.per,
                     leftToday: left(caps.daily, b.today),
@@ -122,8 +127,9 @@ function service({ load, save, client, now = Date.now, perHour }) {
             fields(args, []);
             return budget();
         }
-        if (op === 'propose_payment') {
-            const o = policy.propose(state, args, time, perHour);
+        if (op === 'propose_payment' || op === 'pay_x402') {
+            const propose = op === 'pay_x402' ? policy.proposeX402 : policy.propose;
+            const o = propose(state, args, time, perHour);
             commit();
             return forAgent(o);
         }
@@ -159,6 +165,8 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 requireThat(['rejected', 'not_included'].includes(args.outcome), 'invalid_outcome');
                 policy.refund(state, o, time, args.outcome);
             }
+            delete o.payment;
+            delete o.offer;
             return;
         }
         if (op === 'release') {
@@ -182,14 +190,23 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 policy.claim(state, find(input), input.fee, time);
                 break;
             case 'signed': {
-                fields(input, ['id', 'hash', 'expiry']);
-                const o = find(input);
+                const { payment, ...sent } = input;
+                fields(sent, ['id', 'hash', 'expiry']);
+                const o = find(sent);
                 requireThat(o.status === 'approved' && !state.grant.paused, 'already_handled');
                 requireThat(
                     /^[a-f0-9]{64}$/.test(input.hash) && Number.isSafeInteger(input.expiry) && input.expiry > time,
                     'invalid_transaction'
                 );
+                // The agent hands a USDC payment to the shop itself. The hash is then the number of the signature.
+                requireThat(
+                    o.asset === policy.usdc
+                        ? typeof payment === 'string' && /^[A-Za-z0-9+/]{1,12288}=*$/.test(payment)
+                        : payment === undefined,
+                    'invalid_transaction'
+                );
                 Object.assign(o, { hash: input.hash, expiry: input.expiry, status: 'submitted' });
+                if (payment) o.payment = payment;
                 break;
             }
             case 'decline': {

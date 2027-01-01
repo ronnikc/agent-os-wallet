@@ -283,8 +283,160 @@ async function main() {
     await wallet('lock');
     assert.equal((await watch()).paused, true);
     assert.match(await mode(), /are off now/);
+    await usdcRules();
     console.log('live policy ok');
     await processes();
+}
+
+/** USDC on Base. The agent passes on the price of an x402 shop and gets a signed payment back. */
+async function usdcRules() {
+    let time = Date.parse('2026-01-01T12:00:00Z');
+    let disk = null;
+    const open = () =>
+        service({
+            client: profile.client,
+            now: () => time,
+            load: () => JSON.parse(disk),
+            save: (s) => {
+                disk = JSON.stringify(s);
+            },
+        });
+    let app = open();
+    const base = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+    const payTo = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
+    const limits = { decimals: 6, per: '1000000', daily: '1500000', total: '2000000', count: 9 };
+    const offer = {
+        scheme: 'exact',
+        network: 'eip155:84532',
+        asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+        amount: '1000000',
+        payTo,
+        maxTimeoutSeconds: 300,
+        extra: { name: 'USDC', version: '2' },
+    };
+    const header = (accepts, change = {}) =>
+        Buffer.from(
+            JSON.stringify({ x402Version: 2, resource: { url: 'https://shop.example/report' }, accepts, ...change })
+        ).toString('base64');
+    const agent = (op, args = {}) => app.dispatch({ role: 'agent', op, args });
+    const buy = (name, change = {}) =>
+        agent('pay_x402', { order: name, payment_required: header([{ ...offer, ...change }]) });
+    await agent('connect', { app: 'Claude' });
+    let { auth, epoch } = await app.dispatch({ role: 'wallet', op: 'pair', args: {} });
+    const wallet = async (op, args) => {
+        const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
+        const r = await app.dispatch({ role: 'wallet', op, auth, args: bound ? { epoch, ...args } : args });
+        epoch = r.epoch;
+        return r;
+    };
+    const allow = (change = {}, rules = {}) =>
+        wallet('configure', {
+            profile: {
+                ...profile,
+                base,
+                rules: { assets: { 'base:USDC': limits }, recipients: null, expires: 0, ...rules },
+                ...change,
+            },
+        });
+    const mainnet = '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478';
+    await assert.rejects(allow({ network: mainnet }), /unsupported_asset/);
+    await assert.rejects(allow({ base: undefined }), /unsupported_asset/);
+    await assert.rejects(allow({ base: '0x1' }), /invalid_address/);
+    await assert.rejects(allow({}, { assets: { 'base:USDC': { ...limits, decimals: 18 } } }), /invalid_decimals/);
+    await assert.rejects(allow({}, { recipients: [base.toLowerCase()] }), /invalid_recipients/);
+    // Without a limit for USDC there is no USDC payment.
+    await allow({}, { assets: { CCD: caps } });
+    await assert.rejects(buy('u0'), /unsupported_asset/);
+    await allow();
+    const [asset] = (await agent('get_budget')).assets;
+    assert.deepEqual([asset.network, asset.payer, asset.tool], ['eip155:84532', base, 'pay_x402']);
+
+    // Only the official contract on the chosen network, described as Circle describes it.
+    for (const change of [
+        { asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7f' },
+        { asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+        { network: 'eip155:8453' },
+        { network: 'base-sepolia' },
+        { scheme: 'upto' },
+        { extra: { name: 'USD Coin', version: '2' } },
+        { extra: { name: 'USDC', version: '1' } },
+        { extra: { name: 'USDC', version: '2', assetTransferMethod: 'permit2' } },
+        { extra: undefined },
+    ])
+        await assert.rejects(buy('bad', change), /unsupported_offer/);
+    for (const change of [{ maxTimeoutSeconds: 0 }, { maxTimeoutSeconds: '300' }])
+        await assert.rejects(buy('bad', change), /invalid_offer/);
+    for (const amount of ['0', '-1', '1.5', 1000000, '0x10'])
+        await assert.rejects(buy('bad', { amount }), /invalid_units/);
+    for (const to of ['0x0000000000000000000000000000000000000000', shop, '0x12', null])
+        await assert.rejects(buy('bad', { payTo: to }), /invalid_address/);
+    await assert.rejects(buy('bad', { payTo: base.toLowerCase() }), /invalid_address/);
+    for (const text of [
+        '',
+        'not json',
+        'e30=',
+        header([offer], { x402Version: 1 }),
+        header([offer], { resource: {} }),
+        5,
+    ])
+        await assert.rejects(agent('pay_x402', { order: 'bad', payment_required: text }), /invalid_offer/);
+    await assert.rejects(
+        agent('pay_x402', {
+            order: 'bad',
+            payment_required: header([offer], { resource: { url: 'http://shop.example' } }),
+        }),
+        /invalid_merchant/
+    );
+    await assert.rejects(buy('bad', { amount: '1000001' }), /over_limit/);
+    // The tool for Concordium cannot reach the account on Base, and the other way round.
+    for (const change of [{ asset: 'base:USDC' }, { payTo }, { asset: 'base:USDC', payTo }])
+        await assert.rejects(agent('propose_payment', { ...order, ...change }), /unsupported_asset|invalid_address/);
+    await allow({}, { recipients: [shop] });
+    await assert.rejects(buy('bad'), /recipient_blocked/);
+    await allow({}, { recipients: [shop, payTo.toLowerCase()] });
+
+    // The right offer is found among others. Asking again returns the same request, and a new price is a conflict.
+    const args = { order: 'u1', payment_required: header([{ ...offer, network: 'eip155:1' }, offer]) };
+    const u1 = await agent('pay_x402', args);
+    assert.equal((await agent('pay_x402', args)).id, u1.id);
+    await assert.rejects(buy('u1', { amount: '999999' }), /order_conflict/);
+    assert.deepEqual([u1.status, u1.network, u1.asset], ['pending', 'eip155:84532', 'base:USDC']);
+    const parallel = await Promise.allSettled([buy('u2'), buy('u3')]);
+    assert(parallel.every((r) => r.status === 'rejected' && r.reason.message === 'review_pending'));
+
+    // Reserved before the signature exists, and the agent sees the signature only after it was recorded.
+    const signed = { id: u1.id, hash: tx, expiry: time + 300000, payment: 'c2lnbmVk' };
+    await wallet('claim', { id: u1.id, fee: '0' });
+    assert.equal((await wallet('status', {})).books['base:USDC'].spent, '1000000');
+    assert.equal((await agent('payment_status', { id: u1.id })).payment_signature, undefined);
+    await assert.rejects(wallet('signed', { ...signed, payment: undefined }), /invalid_transaction/);
+    await assert.rejects(wallet('signed', { ...signed, payment: '<script>' }), /invalid_transaction/);
+    await wallet('signed', signed);
+    const handed = await agent('payment_status', { id: u1.id });
+    assert.deepEqual(
+        [handed.status, handed.payment_signature, handed.transaction],
+        ['submitted', 'c2lnbmVk', undefined]
+    );
+    // What was signed cannot be released, cancelled or signed twice. It stays spent over a restart and a pause.
+    await assert.rejects(wallet('release', { id: u1.id }), /already_handled/);
+    await assert.rejects(agent('cancel_proposal', { id: u1.id }), /already_handled/);
+    await assert.rejects(wallet('signed', signed), /already_handled/);
+    app = open();
+    await wallet('lock', {});
+    await allow();
+    await assert.rejects(buy('u4'), /over_limit/);
+    const u5 = await buy('u5', { amount: '500000' });
+    await wallet('claim', { id: u5.id, fee: '0' });
+    await wallet('signed', { ...signed, id: u5.id, hash: 'ac'.repeat(32) });
+    await assert.rejects(buy('u6', { amount: '1' }), /over_limit/);
+    // Only the outcome on chain changes that.
+    await wallet('settle', { id: u1.id, outcome: 'finalized', block });
+    await wallet('settle', { id: u5.id, outcome: 'not_included', block: null });
+    const done = await agent('payment_status', { id: u1.id });
+    assert.deepEqual([done.status, done.payment_signature], ['finalized', undefined]);
+    assert.equal((await wallet('status', {})).books['base:USDC'].spent, '1000000');
+    await assert.rejects(buy('u7'), /over_limit/);
+    assert.equal((await buy('u8', { amount: '500000' })).status, 'pending');
 }
 
 /** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */
@@ -402,7 +554,7 @@ async function processes() {
         mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
         assert.deepEqual(
             (await rpc('tools/list')).tools.map((t) => t.name),
-            ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal']
+            ['get_budget', 'propose_payment', 'pay_x402', 'payment_status', 'cancel_proposal']
         );
         const propose = async (args) =>
             JSON.parse((await rpc('tools/call', { name: 'propose_payment', arguments: args })).content[0].text);

@@ -32,7 +32,7 @@ const SETTLE_TIMEOUT = 8000;
 const LONGEST_WAIT = 60000;
 const MAX_MESSAGE = 16384;
 const REQUESTS_PER_HOUR = 30;
-const agentOps = ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal'];
+const agentOps = ['get_budget', 'propose_payment', 'pay_x402', 'payment_status', 'cancel_proposal'];
 
 type Remote = RelayApp & { secret: string; ended?: boolean };
 type Request = { role: 'agent' | 'wallet'; op: string; args: Record<string, unknown>; auth?: string };

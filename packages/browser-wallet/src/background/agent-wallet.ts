@@ -1,7 +1,13 @@
 // Pays the requests of a connected agent without a click, within the limits that the owner approved.
 // The key of the agent account lives only in the memory of this worker. It is gone when the owner pauses,
 // revokes or edits the permissions, switches the network, or closes the browser.
-import { AccountAddress, AccountTransaction, ConcordiumGRPCWebClient, ConcordiumHdWallet } from '@concordium/web-sdk';
+import {
+    AccountAddress,
+    AccountTransaction,
+    CcdAmount,
+    ConcordiumGRPCWebClient,
+    ConcordiumHdWallet,
+} from '@concordium/web-sdk';
 import { mnemonicToSeedSync } from '@scure/bip39';
 import { sleep } from 'wallet-common-helpers';
 import { Buffer } from 'buffer/';
@@ -40,6 +46,9 @@ import {
     Transport,
     watchCompanion,
 } from '@popup/popupX/pages/AgentWallet/live';
+import { checkUsdc, isUsdc, Refusal, signUsdc, USDC } from '@popup/popupX/pages/AgentWallet/usdc';
+import { accountIndex } from '@shared/evm/base';
+import { deriveEvmAccount, EvmAccount } from '@shared/evm/signing';
 import { memoryStoreAccess, MemoryStoreKeys } from './memory-store';
 
 const INTERVAL = 1000;
@@ -51,6 +60,8 @@ const SPACING = 60000;
 
 type Session = {
     key: string;
+    /** The account on Base, if the owner set a limit for USDC. */
+    base?: EvmAccount;
     grant: LiveGrant;
     epoch: number;
     client: ConcordiumGRPCWebClient;
@@ -212,6 +223,45 @@ async function pay(s: Session, order: LiveOrder) {
     }
 }
 
+/** Sign one USDC payment for the agent. Handing it out is the payment, so it is recorded here before that. */
+async function payUsdc(s: Session, order: LiveOrder) {
+    const { grant, epoch, transport, base } = s;
+    const id = { epoch, id: order.id };
+    const refuse = (reason?: string) => callCompanion('decline', { ...id, reason }, transport);
+    if (!base) throw new AgentError('unapproved', 'The account of the agent on Base is not in this wallet.');
+    let network;
+    try {
+        network = await checkUsdc(grant.network, order, grant);
+        await reserve(order, CcdAmount.zero(), grant);
+    } catch (e) {
+        if (!(e instanceof Refusal || (e instanceof AgentError && e.kind === 'refused'))) throw e;
+        await refuse(e.code);
+        return;
+    }
+    try {
+        await callCompanion('claim', { ...id, fee: '0' }, transport);
+    } catch (e) {
+        await forget(order.id);
+        if (e instanceof AgentError && e.code === 'over_limit') {
+            await refuse('over_limit');
+            return;
+        }
+        await release(order, transport).catch(() => undefined);
+        throw e;
+    }
+    try {
+        const signed = signUsdc(network, order, base);
+        await markSent(order.id, signed.hash, signed.expiry);
+        // The last moment at which a pause can stop it.
+        if (session !== s) throw new Error('Stopped.');
+        await callCompanion('signed', { ...id, ...signed }, transport);
+    } catch (e) {
+        logError(e);
+        // If the signature was recorded, this changes nothing. Then only the chain decides.
+        await release(order, transport).catch(logError);
+    }
+}
+
 async function round(s: Session) {
     await forgetPasscode();
     const { grant, transport } = s;
@@ -225,7 +275,7 @@ async function round(s: Session) {
     let unsettled = false;
     // eslint-disable-next-line no-await-in-loop
     for (const order of orders.filter((o) => o.status === 'submitted'))
-        if (!(await settle(s.client, order, transport).catch(() => undefined))) unsettled = true;
+        if (!(await settle(s.client, order, transport).catch(() => undefined)) && !isUsdc(order)) unsettled = true;
     if (unsettled && Date.now() - sentAt < SPACING) return;
     if (!orders.some((o) => o.status === 'pending' || o.status === 'approved')) return;
     await exclusive(async () => {
@@ -236,7 +286,7 @@ async function round(s: Session) {
         const stuck = fresh.orders.find((o) => o.status === 'approved');
         if (stuck) await release(stuck, transport);
         const next = fresh.orders.find((o) => o.status === 'pending');
-        if (next) await pay(s, next);
+        if (next) await (isUsdc(next) ? payUsdc : pay)(s, next);
     });
 }
 
@@ -275,7 +325,10 @@ async function start(passcode: string) {
         if (!grant?.rules.automatic || grant.paused) throw new Error('Automatic payments are not allowed.');
         const { network, key } = await signingKey(seed, grant);
         const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
-        session = { key, grant, epoch, client, transport, close };
+        const base = grant.rules.assets[USDC] && deriveEvmAccount(seed, accountIndex.agent);
+        if (base && base.address !== grant.base)
+            throw new Error('The account of the agent on Base is not in this wallet. Save the limits again.');
+        session = { key, base, grant, epoch, client, transport, close };
     } catch (e) {
         close();
         throw e;

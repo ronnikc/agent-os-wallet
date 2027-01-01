@@ -77,14 +77,22 @@ export const isUsed = async (network: BaseNetwork, from: string, nonce: string, 
         encodeCall('authorizationState(address,bytes32)', from, nonce),
         block
     )) === 1n;
-/** The newest block that can no longer change, with its time in seconds. */
-export async function finalBlock(network: BaseNetwork) {
-    const block = await rpc<{ number: string; timestamp: string }>(network, 'eth_getBlockByNumber', [
-        'finalized',
+async function readBlock(network: BaseNetwork, which: 'latest' | 'finalized') {
+    const found = await rpc<{ number: string; timestamp: string; hash: string }>(network, 'eth_getBlockByNumber', [
+        which,
         false,
     ]);
-    return { tag: `0x${number(block.number).toString(16)}`, time: Number(number(block.timestamp)) };
+    if (!/^0x[0-9a-f]{64}$/.test(found.hash)) throw new BaseError('Unreadable answer.');
+    return {
+        tag: `0x${number(found.number).toString(16)}`,
+        time: Number(number(found.timestamp)),
+        hash: found.hash,
+    };
 }
+/** Ask about one named block, because a public server spreads its requests over several nodes. */
+export const latestBlock = (network: BaseNetwork) => readBlock(network, 'latest');
+/** The newest block that can no longer change, with its time in seconds. */
+export const finalBlock = (network: BaseNetwork) => readBlock(network, 'finalized');
 
 export type PreparedTransfer = {
     to: string;
@@ -113,7 +121,7 @@ export async function prepareTransfer(
     const { usdc, eth } = await getBalance(network, from);
     if (usdc < amount) throw new BaseError('There is not enough USDC in this account.');
     const data = encodeCall('transfer(address,uint256)', to, amount);
-    const [nonce, tip, block, layerOne] = await Promise.all([
+    const [nonce, tip, last, layerOne] = await Promise.all([
         rpc(network, 'eth_getTransactionCount', [from, 'pending']).then(number),
         rpc(network, 'eth_maxPriorityFeePerGas', []).then(number),
         rpc<{ baseFeePerGas: string }>(network, 'eth_getBlockByNumber', ['latest', false]),
@@ -122,7 +130,7 @@ export async function prepareTransfer(
     if (eth === 0n) throw new BaseError(`Sending needs a little ETH on ${network.name} for the network fee.`);
     const used = number(await rpc(network, 'eth_estimateGas', [{ from, to: network.usdc.contract, data }]));
     const gas = (used * 12n) / 10n;
-    const maxFeePerGas = number(block.baseFeePerGas) * 2n + tip;
+    const maxFeePerGas = number(last.baseFeePerGas) * 2n + tip;
     const fee = gas * maxFeePerGas + layerOne;
     if (eth < fee) throw new BaseError(`There is not enough ETH on ${network.name} for the network fee.`);
     return { to, amount, nonce: Number(nonce), gas, maxFeePerGas, maxPriorityFeePerGas: tip, fee };

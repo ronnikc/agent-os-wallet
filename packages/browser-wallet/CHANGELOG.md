@@ -7,6 +7,7 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 ### Added
 
 -   Hold, receive and send USDC on Base Sepolia, the test network of Base. Your account and the account of your agent come from the same recovery phrase. Only Circle's own USDC contract is used.
+-   Let an agent pay x402 services in USDC on Base Sepolia, by hand or automatically, within its own limits. The agent passes on the price with the new tool `pay_x402` and gets the signed payment back. It counts as spent once it is signed, and returns to the limits only after the chain proves that it expired unused.
 
 ### Fixed
 

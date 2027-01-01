@@ -49,6 +49,27 @@ const tools = [
             required: ['order', 'origin', 'payTo', 'asset', 'amount'],
         },
     },
+    {
+        name: 'pay_x402',
+        description:
+            'Ask the wallet to pay an x402 service in USDC on Base. First request the service. It answers 402 with the header ' +
+            'PAYMENT-REQUIRED. Pass that header on unchanged. The wallet checks the price and the limits like propose_payment. ' +
+            'Then read payment_status until it has payment_signature, and send the same request again at once with the header ' +
+            'PAYMENT-SIGNATURE set to it. Use the signature for this one request only. It expires after a few minutes.',
+        inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                order: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,64}$' },
+                payment_required: {
+                    type: 'string',
+                    maxLength: 8192,
+                    description: 'Value of the PAYMENT-REQUIRED header',
+                },
+            },
+            required: ['order', 'payment_required'],
+        },
+    },
     byId(
         'payment_status',
         'Read an order. Only "finalized" means paid. "submitted" is not final. Never pay again while an order is pending, approved or submitted.'
@@ -62,6 +83,10 @@ const hints = {
     expired: 'Access or this request has expired. The owner can renew access in the wallet with Edit limits.',
     over_limit:
         'This is above a limit set by the owner. Network fees count too. Do not split the payment. The owner can edit the limits.',
+    unsupported_offer:
+        'This wallet pays only an exact amount of USDC on the Base network that get_budget names. The service does not offer that.',
+    invalid_offer: 'This is not a PAYMENT-REQUIRED header of x402 version 2. Pass the header on unchanged.',
+    unsupported_asset: 'The owner has not set a limit for this. The owner can add it in the wallet with Edit limits.',
     recipient_blocked: 'The owner has not allowed this recipient.',
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
 };
