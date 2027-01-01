@@ -73,6 +73,8 @@ This works between Base, XDC Network and Solana, and between their test networks
 
 It usually arrives in less than a minute. You can close the wallet meanwhile. If a move to Base or XDC Network is still not there after half an hour, open USDC on that network and select **Deliver it myself**. That needs a little of the coin of that network. Your agents cannot move USDC.
 
+Moves between NEAR and Base or Solana work the same way, with real money only and at most 20 USDC at once for now. Circle does not deliver to or from NEAR, so NEAR Intents does it. It holds your USDC while it is on its way, usually for less than a minute. If it cannot deliver it, it sends it back to the account it came from, less the network costs. If that takes more than half an hour, the wallet shows a link where you can follow it.
+
 ## Let it pay by itself
 
 This is off until you choose it. Select **Change limits** before you approve the connection, or **Edit limits** later. Set **When the agent wants to pay** to **Pay automatically within the limits**, enter the allowed recipients or choose **Any account**, and confirm with your wallet passcode.
@@ -99,4 +101,4 @@ Two deliveries by the wallet itself, one on Base Sepolia and one on XDC Apothem,
 
 Four moves of real USDC, from Base to XDC Network and Solana and from both back to Base, arrived with exactly the amount that the wallet had shown.
 
-Not tested yet: moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Not tested yet: moves of real USDC to or from NEAR, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
