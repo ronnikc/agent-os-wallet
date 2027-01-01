@@ -1,14 +1,22 @@
-// Payments of the agent in USDC on Base. The wallet signs a permission for one exact amount and one recipient. The
+// Payments of the agent in USDC on Base and XDC. The wallet signs a permission for one exact amount and one recipient. The
 // agent hands it to the shop, and the shop collects it. So whatever is signed counts as spent, until a block that can
 // no longer change proves that the permission expired unused.
 import { Buffer } from 'buffer/';
-import { BaseNetwork, baseNetwork, finalBlock, getBalance, isUsed, latestBlock } from '@shared/evm/base';
+import { BaseNetwork, finalBlock, getBalance, isUsdcAsset, isUsed, latestBlock, usdcNetworks } from '@shared/evm/base';
 import { Authorization, EvmAccount, parseAddress, signAuthorization, toHex } from '@shared/evm/signing';
 import type { LiveGrant, LiveOrder, Outcome } from './live';
 
-export const USDC = 'base:USDC';
-export const isUsdc = ({ asset }: Pick<LiveOrder, 'asset'>) => asset === USDC;
-export const assetName = (asset: string) => (asset === USDC ? 'USDC' : asset);
+export const isUsdc = ({ asset }: Pick<LiveOrder, 'asset'>) => isUsdcAsset(asset);
+export const paysUsdc = ({ assets }: LiveGrant['rules']) => Object.keys(assets).some(isUsdcAsset);
+export const assetName = (asset: string) => (isUsdcAsset(asset) ? 'USDC' : asset);
+/** The network of a payment or a limit in USDC. */
+export const networkOf = (genesisHash: string, asset: string) =>
+    usdcNetworks(genesisHash).find((n) => n.asset === asset);
+/** The name of a limit. USDC is one token for each network. */
+export const assetTitle = (genesisHash: string, asset: string) => {
+    const network = networkOf(genesisHash, asset);
+    return network ? `USDC on ${network.name}` : asset;
+};
 
 /** What the shop offered, as it arrived. The wallet reads it again itself. */
 export type Offer = { resource: unknown; accepted: Record<string, unknown>; extensions?: unknown };
@@ -33,7 +41,7 @@ const MARGIN = 60;
 
 /** Every check that the wallet makes itself, right before it signs. Returns the network that it may sign for. */
 export async function checkUsdc(genesisHash: string, order: LiveOrder, { rules, base }: LiveGrant) {
-    const network = baseNetwork(genesisHash);
+    const network = networkOf(genesisHash, order.asset);
     if (!network || order.network !== genesisHash) throw new Error('This payment belongs to another network.');
     requireThat(base && order.payer === base, 'This payment belongs to another account.');
     requireThat(order.status === 'pending' && order.expires > Date.now(), 'This request has expired.');
@@ -53,7 +61,7 @@ export async function checkUsdc(genesisHash: string, order: LiveOrder, { rules, 
         accepted.amount === order.amount && accepted.payTo === order.payTo && /^[1-9]\d*$/.test(order.amount),
         'The request differs from the price of the shop.'
     );
-    const caps = Object.entries(rules.assets).find(([asset]) => asset === USDC)?.[1];
+    const caps = Object.entries(rules.assets).find(([asset]) => asset === order.asset)?.[1];
     if (!caps || caps.decimals !== 6 || order.decimals !== 6 || BigInt(order.amount) > BigInt(caps.per))
         throw new Refusal('This payment is above the limit you approved.', 'over_limit');
     let to: string;
@@ -98,7 +106,7 @@ export function signUsdc(network: BaseNetwork, order: LiveOrder, account: EvmAcc
 
 /** Whether the shop collected the payment, or undefined while that is still possible. */
 export async function readUsdcOutcome(order: LiveOrder): Promise<Outcome | undefined> {
-    const network = baseNetwork(order.network);
+    const network = networkOf(order.network, order.asset);
     if (!network || !order.hash || !order.expiry) return undefined;
     const nonce = `0x${order.hash}`;
     const latest = await latestBlock(network);

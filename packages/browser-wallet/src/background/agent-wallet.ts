@@ -46,7 +46,7 @@ import {
     Transport,
     watchCompanion,
 } from '@popup/popupX/pages/AgentWallet/live';
-import { checkUsdc, isUsdc, Refusal, signUsdc, USDC } from '@popup/popupX/pages/AgentWallet/usdc';
+import { checkUsdc, isUsdc, paysUsdc, Refusal, signUsdc } from '@popup/popupX/pages/AgentWallet/usdc';
 import { accountIndex } from '@shared/evm/base';
 import { deriveEvmAccount, EvmAccount } from '@shared/evm/signing';
 import { memoryStoreAccess, MemoryStoreKeys } from './memory-store';
@@ -60,7 +60,7 @@ const SPACING = 60000;
 
 type Session = {
     key: string;
-    /** The account on Base, if the owner set a limit for USDC. */
+    /** The account on Base and XDC, if the owner set a limit for USDC. */
     base?: EvmAccount;
     grant: LiveGrant;
     epoch: number;
@@ -231,7 +231,7 @@ async function payUsdc(s: Session, order: LiveOrder) {
     const { grant, epoch, transport, base } = s;
     const id = { epoch, id: order.id };
     const refuse = (reason?: string) => callCompanion('decline', { ...id, reason }, transport);
-    if (!base) throw new AgentError('unapproved', 'The account of the agent on Base is not in this wallet.');
+    if (!base) throw new AgentError('unapproved', 'The account of the agent for USDC is not in this wallet.');
     let network;
     try {
         network = await checkUsdc(grant.network, order, grant);
@@ -328,9 +328,9 @@ async function start(passcode: string) {
         if (!grant?.rules.automatic || grant.paused) throw new Error('Automatic payments are not allowed.');
         const { network, key } = await signingKey(seed, grant);
         const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
-        const base = grant.rules.assets[USDC] && deriveEvmAccount(seed, accountIndex.agent);
+        const base = paysUsdc(grant.rules) ? deriveEvmAccount(seed, accountIndex.agent) : undefined;
         if (base && base.address !== grant.base)
-            throw new Error('The account of the agent on Base is not in this wallet. Save the limits again.');
+            throw new Error('The account of the agent for USDC is not in this wallet. Save the limits again.');
         session = { key, base, grant, epoch, client, transport, close };
     } catch (e) {
         close();

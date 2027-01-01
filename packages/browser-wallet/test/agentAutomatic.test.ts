@@ -24,11 +24,17 @@ const node = {
     down: false,
     result: 'transfer' as 'transfer' | 'failed' | 'open' | 'lost',
 };
-/** Base Sepolia. Everything but the USDC contract is a wrong address here. */
+/** Base Sepolia and XDC Apothem. Everything but the two USDC contracts is a wrong address here. */
 const usdc = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const usdcOnXdc = '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4';
+const servers: Record<string, string> = {
+    'https://sepolia.base.org': usdc,
+    'https://rpc.apothem.network': usdcOnXdc,
+};
 const merchant = '0x14dC79964da2C08b23698B3D3cc7Ca32193d9955';
-const base = { balance: BigInt(0), used: new Set<string>(), final: 0, down: false };
-const answerBase = (method: string, params: { to: string; data: string }[] & string[]) => {
+/** `only` is the one contract and payer where a payment was collected. */
+const base = { balance: BigInt(0), used: new Set<string>(), only: '', final: 0, down: false };
+const answerBase = (contract: string, method: string, params: { to: string; data: string }[] & string[]) => {
     const hex = (n: bigint | number) => `0x${n.toString(16)}`;
     if (method === 'eth_getBalance') return hex(0);
     if (method === 'eth_getBlockByNumber')
@@ -38,9 +44,10 @@ const answerBase = (method: string, params: { to: string; data: string }[] & str
             timestamp: hex(params[0] === 'finalized' ? base.final : 1),
         };
     const [{ to, data }] = params;
-    if (method !== 'eth_call' || to !== usdc) throw new Error(`unexpected ${method}`);
+    if (method !== 'eth_call' || to !== contract) throw new Error(`unexpected ${method}`);
     if (data.startsWith('0x70a08231')) return hex(base.balance);
-    return hex(base.used.has(data.slice(-64)) ? 1 : 0);
+    const here = !base.only || base.only === `${to}:${data.slice(34, 74)}`;
+    return hex(here && base.used.has(data.slice(-64)) ? 1 : 0);
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mocked = (value: unknown) => value as any;
@@ -276,11 +283,12 @@ describe('automatic agent payments', () => {
             new Promise((resolve) => {
                 handler(mocked({ payload }), mocked({}), resolve);
             });
-        Object.assign(base, { balance: BigInt(50000000), used: new Set(), final: 0, down: false });
+        Object.assign(base, { balance: BigInt(50000000), used: new Set(), only: '', final: 0, down: false });
         globalThis.fetch = jest.fn(async (url, init) => {
-            if (base.down || url !== 'https://sepolia.base.org') throw new Error('offline');
+            const contract = servers[String(url)];
+            if (base.down || !contract) throw new Error('offline');
             const { method, params } = JSON.parse(String(init?.body));
-            return { json: async () => ({ result: answerBase(method, params) }) } as Response;
+            return { json: async () => ({ result: answerBase(contract, method, params) }) } as Response;
         });
         ({ epoch } = await live.callCompanion('pair'));
         await allow();
@@ -518,7 +526,7 @@ describe('automatic agent payments', () => {
         clock.mockRestore();
     });
 
-    describe('in USDC on Base', () => {
+    describe('in USDC on Base and XDC', () => {
         const dollars = { decimals: 6, per: '1000000', daily: '2500000', total: '9000000', count: 9 };
         const offer = {
             scheme: 'exact',
@@ -656,6 +664,51 @@ describe('automatic agent payments', () => {
             expect(await settled(id)).toMatchObject({ status: 'failed', reason: 'not_included' });
             expect((await answered(await order('two'))).status).toBe('submitted');
             expect((await answered(await order('three'))).status).toBe('submitted');
+        });
+
+        test('a payment on XDC is signed for XDC, within limits of its own', async () => {
+            await allowUsdc({ assets: { 'base:USDC': dollars, 'xdc:USDC': { ...dollars, daily: '1000000' } } });
+            await turnOn();
+            const xdc = { network: 'eip155:51', asset: usdcOnXdc };
+            const id = await order('one', xdc);
+            const signed = await answered(id);
+            expect(signed).toMatchObject({ status: 'submitted', network: 'eip155:51', asset: 'xdc:USDC' });
+            const { authorization, signature } = open(signed.payment_signature).payload;
+            const domain = { name: 'USDC', version: '2', chainId: 51, contract: usdcOnXdc };
+            expect(signature).toBe(evm.signAuthorization(domain, authorization, account.privateKey));
+            await expect(order('two', xdc)).rejects.toThrow('over_limit');
+            expect((await answered(await order('three'))).network).toBe('eip155:84532');
+            base.used.add(nonceOf(signed.payment_signature));
+            expect((await settled(id)).status).toBe('finalized');
+        });
+
+        test.each([
+            ['another network', { asset: 'xdc:USDC' }],
+            ['another payer', { payer: merchant }],
+            ['another signature', { hash: 'ab'.repeat(32) }],
+        ])('a hostile journal gets nothing back by naming %s', async (_, change) => {
+            await allowUsdc({ assets: { 'base:USDC': { ...dollars, total: '2500000' } } });
+            await turnOn();
+            const first = await order('one');
+            const signed = await answered(first);
+            // The shop collected it. The journal makes the wallet look where nothing was paid.
+            base.used.add(nonceOf(signed.payment_signature));
+            base.only = `${usdc}:${account.address.slice(2).toLowerCase()}`;
+            app.rewrite((j) => {
+                const orders = Object.values(j.orders as Record<string, { id: string }>);
+                Object.assign(orders.find((o) => o.id === first) ?? {}, change);
+            });
+            base.final = Number(open(signed.payment_signature).payload.authorization.validBefore) + 120;
+            await settled(first);
+            await answered(await order('two'));
+            await ask({ action: 'stop' });
+            app.rewrite((j) => {
+                const accounts = Object.values(j.accounts as Record<string, Record<string, unknown>>);
+                accounts.forEach((books) => Reflect.deleteProperty(books, 'base:USDC'));
+                Object.assign(j, { orders: {} });
+            });
+            await turnOn();
+            expect(await answered(await order('three'))).toMatchObject({ status: 'declined', reason: 'over_limit' });
         });
 
         test('refuses what the account or the recipient does not allow, and says why', async () => {

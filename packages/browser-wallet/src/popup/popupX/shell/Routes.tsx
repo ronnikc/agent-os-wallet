@@ -142,7 +142,7 @@ export default function Routes({ messagePromptHandlers }: { messagePromptHandler
                     <Route index element={<MainPage />} />
                     <Route path={relativeRoutes.home.sendFunds.path} element={<SendFunds />} />
                     <Route element={<ReceiveFunds />} path={relativeRoutes.home.receive.path} />
-                    <Route element={<Base />} path={relativeRoutes.home.base.path} />
+                    <Route element={<Base />} path={relativeRoutes.home.usdc.path} />
                     <Route element={<Onramp />} path={relativeRoutes.home.onramp.path} />
                     <Route path={relativeRoutes.home.transactionLog.path}>
                         <Route index element={<TransactionLog />} />

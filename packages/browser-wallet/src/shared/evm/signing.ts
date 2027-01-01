@@ -24,7 +24,7 @@ function checksum(hex: string) {
 }
 /** Read an address that a person, a website or an agent supplied. Mixed capitals have to match the checksum. */
 export function parseAddress(value: unknown): string {
-    if (typeof value !== 'string' || !/^0x[0-9a-f]{40}$/i.test(value)) throw new Error('This is not a Base address.');
+    if (typeof value !== 'string' || !/^0x[0-9a-f]{40}$/i.test(value)) throw new Error('This is not a valid address.');
     const hex = value.slice(2);
     const address = checksum(hex.toLowerCase());
     const plain = hex === hex.toLowerCase() || hex === hex.toUpperCase();

@@ -288,7 +288,7 @@ async function main() {
     await processes();
 }
 
-/** USDC on Base. The agent passes on the price of an x402 shop and gets a signed payment back. */
+/** USDC on Base and XDC. The agent passes on the price of an x402 shop and gets a signed payment back. */
 async function usdcRules() {
     let time = Date.parse('2026-01-01T12:00:00Z');
     let disk = null;
@@ -375,7 +375,9 @@ async function usdcRules() {
         '',
         'not json',
         'e30=',
-        header([offer], { x402Version: 1 }),
+        header([offer], { x402Version: 3 }),
+        '{"x402Version":2',
+        '{}',
         header([offer], { resource: {} }),
         5,
     ])
@@ -436,7 +438,39 @@ async function usdcRules() {
     assert.deepEqual([done.status, done.payment_signature], ['finalized', undefined]);
     assert.equal((await wallet('status', {})).books['base:USDC'].spent, '1000000');
     await assert.rejects(buy('u7'), /over_limit/);
-    assert.equal((await buy('u8', { amount: '500000' })).status, 'pending');
+    const u8 = await buy('u8', { amount: '500000' });
+    assert.equal(u8.status, 'pending');
+    await agent('cancel_proposal', { id: u8.id });
+
+    // USDC on XDC has its own limits. Without them an offer there is not taken, also next to one on Base.
+    const xdc = { ...offer, network: 'eip155:51', asset: '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4' };
+    await assert.rejects(buy('x0', xdc), /unsupported_offer/);
+    await allow({}, { assets: { 'xdc:USDC': limits } });
+    await assert.rejects(buy('x0'), /unsupported_offer/);
+    for (const change of [{ network: 'eip155:50' }, { asset: offer.asset }, { network: offer.network }])
+        await assert.rejects(buy('x0', { ...xdc, ...change }), /unsupported_offer/);
+    const x1 = await agent('pay_x402', { order: 'x1', payment_required: header([offer, xdc]) });
+    assert.deepEqual([x1.network, x1.asset], ['eip155:51', 'xdc:USDC']);
+    await wallet('claim', { id: x1.id, fee: '0' });
+    const { books } = await wallet('status', {});
+    assert.equal(books['xdc:USDC'].spent, '1000000');
+    await wallet('signed', { ...signed, id: x1.id, hash: 'ad'.repeat(32) });
+    // Shops of XDC AI send no header. They answer with both versions in JSON, and name themselves only in the first.
+    const v1 = { scheme: 'exact', network: 'xdc', maxAmountRequired: '1000000', payTo, maxTimeoutSeconds: 120 };
+    const both = (resource) =>
+        JSON.stringify({
+            x402Version: 1,
+            accepts: [
+                { ...v1, resource },
+                { x402Version: 2, ...xdc, amount: '5' },
+            ],
+        });
+    const x2 = await agent('pay_x402', { order: 'x2', payment_required: both('https://api.shop.example/v1/x') });
+    assert.deepEqual([x2.amount, x2.status], ['5', 'pending']);
+    const [stored] = (await wallet('status', {})).orders;
+    assert.deepEqual([stored.origin, stored.offer.accepted.amount], ['https://api.shop.example', '5']);
+    await agent('cancel_proposal', { id: x2.id });
+    await assert.rejects(agent('pay_x402', { order: 'x3', payment_required: both(undefined) }), /invalid_offer/);
 }
 
 /** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */

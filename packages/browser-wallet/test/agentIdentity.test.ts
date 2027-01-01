@@ -17,7 +17,7 @@ import {
     TransactionHash,
     verifyMessageSignature,
 } from '@concordium/web-sdk';
-import { baseSepolia } from '@shared/evm/base';
+import { baseSepolia, xdcApothem } from '@shared/evm/base';
 import { deriveEvmAccount, fromHex, parseAddress, signText, toHex } from '@shared/evm/signing';
 import {
     checkSponsorship,
@@ -561,22 +561,22 @@ describe('live Agent ID', () => {
             Buffer.from(agent.privateKey).toString('hex')
         );
         // While it is open nothing else is sent, and the registry decides, not the receipt.
-        await setReference(client, officialRegistry, id, secret.owner);
+        await setReference(client, officialRegistry, id, secret.owner, baseSepolia.id);
         expect(state.sent).toHaveLength(1);
         await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
         state.keyOwner = payer;
         await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
         state.keyOwner = owner;
         id = await follow(client, officialRegistry, id);
-        expect(id.base).toMatchObject({ address: agent.address, registered: true });
+        expect(id.links?.[0]).toMatchObject({ address: agent.address, registered: true });
         expect(isComplete(id)).toBe(true);
 
-        id = await setReference(client, officialRegistry, id, secret.owner);
+        id = await setReference(client, officialRegistry, id, secret.owner, baseSepolia.id);
         expect(call(1)).toMatchObject({ receiveName: 'CIS-8004.setExternalReference', address: { index: 10082 } });
         await expect(follow(client, officialRegistry, id)).rejects.toThrow('does not show');
         state.logs = [`f2${call(1).message}${'00'.repeat(8)}`];
         id = await follow(client, officialRegistry, id);
-        expect(id.base?.referenced).toBe(true);
+        expect(id.links?.[0].referenced).toBe(true);
 
         // One Base account belongs to one Agent ID.
         const second = await start({ token: '6284', linked: true });
@@ -584,16 +584,16 @@ describe('live Agent ID', () => {
             'linked to Agent ID #6283'
         );
 
-        id = await endLink(client, officialRegistry, id, secret.owner);
+        id = await endLink(client, officialRegistry, id, secret.owner, baseSepolia.id);
         expect(call(2).message).toBe(`08${tokenHex(BigInt(6283))}00`);
         state.logs = [`f2${call(2).message}${'00'.repeat(8)}`];
         id = await follow(client, officialRegistry, id);
-        expect(id.base).toMatchObject({ registered: true, referenced: false });
-        id = await endLink(client, officialRegistry, id, secret.owner);
+        expect(id.links?.[0]).toMatchObject({ registered: true, referenced: false });
+        id = await endLink(client, officialRegistry, id, secret.owner, baseSepolia.id);
         expect(call(3)).toMatchObject({ receiveName: 'CIS-8.revoke', address: { index: 10081 } });
         state.keyOwner = '';
         id = await follow(client, officialRegistry, id);
-        expect(id.base).toBeUndefined();
+        expect(id.links).toEqual([]);
         expect(state.sent).toHaveLength(4);
     });
 
@@ -609,9 +609,39 @@ describe('live Agent ID', () => {
             baseSepolia,
             agent
         );
-        expect(id.base?.registered).toBe(true);
+        expect(id.links?.[0].registered).toBe(true);
         expect(id.open).toBeUndefined();
         expect(state.sent).toHaveLength(0);
-        expect(await ownerOfKey(client, testnetRegistry, id.base?.key as ExternalKey)).toBe(owner);
+        expect(await ownerOfKey(client, testnetRegistry, id.links?.[0].key as ExternalKey)).toBe(owner);
+    });
+
+    test('the account on XDC gets a registration of its own, and both links end on their own', async () => {
+        const { state, client } = chain(testnetRegistry);
+        const agent = deriveEvmAccount(seed, 1);
+        const linked = (namespace: string, rest = {}) =>
+            expect.objectContaining({ key: expect.objectContaining({ namespace }), registered: true, ...rest });
+        state.keyOwner = owner;
+        let id = await registerKey(
+            client,
+            testnetRegistry,
+            await start({ token: '2401', linked: true }, testnetRegistry.genesis),
+            secret.owner,
+            baseSepolia,
+            agent
+        );
+        state.keyOwner = '';
+        id = await registerKey(client, testnetRegistry, id, secret.owner, xdcApothem, agent);
+        expect(id.open).toMatchObject({ step: 'key', namespace: 'eip155:51' });
+        expect(id.links).toHaveLength(2);
+        state.keyOwner = owner;
+        id = await follow(client, testnetRegistry, id);
+        expect(id.links).toEqual([linked('eip155:84532'), linked('eip155:51')]);
+
+        id = await endLink(client, testnetRegistry, id, secret.owner, xdcApothem.id);
+        expect(id.open).toMatchObject({ step: 'revoke', namespace: 'eip155:51' });
+        state.keyOwner = '';
+        id = await follow(client, testnetRegistry, id);
+        expect(id.links).toEqual([linked('eip155:84532')]);
+        expect(() => endLink(client, testnetRegistry, id, secret.owner, xdcApothem.id)).toThrow('no such link');
     });
 });

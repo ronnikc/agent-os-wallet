@@ -33,7 +33,7 @@ export type LiveGrant = {
     client: string;
     rules: LiveRules;
     agentId?: LiveAgentId;
-    /** The account on Base that pays USDC. */
+    /** The account that pays USDC, the same on every network. */
     base?: string;
     paused?: boolean;
 };
@@ -274,6 +274,8 @@ type Spent = {
     id: string;
     order: string;
     asset: string;
+    /** The account that signed. Missing in records of version 0.2. */
+    payer?: string;
     amount: string;
     fee: string;
     day: string;
@@ -305,6 +307,7 @@ export const reserve = (order: LiveOrder, fee: CcdAmount.Type, { rules, network,
             id: order.id,
             order: order.order,
             asset: order.asset,
+            payer: order.payer,
             amount: order.amount,
             fee: fee.microCcdAmount.toString(),
             day: new Date().toISOString().slice(0, 10),
@@ -340,14 +343,16 @@ export const forget = (id: string) =>
         )
     );
 /**
- * No amount moved. The entry stays, so the same order is never signed again. The hash and the expiry come from the
- * companion, so they must be the ones that this wallet recorded itself.
+ * No amount moved. The entry stays, so the same order is never signed again. Everything that decided where the wallet
+ * looked for the payment comes from the companion, so it must be what this wallet recorded itself.
  */
-const giveBack = ({ id, hash, expiry }: LiveOrder, keepFee: boolean) =>
+const giveBack = ({ id, hash, expiry, asset, network, payer }: LiveOrder, keepFee: boolean) =>
     editLedger((books) =>
-        Object.values(books)
-            .flat()
+        Object.entries(books)
+            .filter(([key]) => key.startsWith(`${network}:`))
+            .flatMap(([, list]) => list)
             .filter((s) => s.id === id && s.hash === hash && s.expiry === expiry)
+            .filter((s) => s.asset === asset && (s.payer ?? payer) === payer)
             .forEach((s) => Object.assign(s, { amount: '0' }, keepFee ? {} : { fee: '0' }))
     );
 

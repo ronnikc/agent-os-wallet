@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { DisplayAsQR } from 'wallet-common-helpers';
@@ -16,7 +17,6 @@ import {
     accountIndex,
     BaseBalance,
     BaseNetwork,
-    baseNetwork,
     BaseRole,
     followTransfers,
     getBalance,
@@ -26,6 +26,7 @@ import {
     sendTransfer,
     SentTransfer,
     USDC_DECIMALS,
+    usdcNetworks,
 } from '@shared/evm/base';
 import { deriveEvmAccount, EvmAccount } from '@shared/evm/signing';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
@@ -34,7 +35,8 @@ import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
 const REFRESH = 8000;
 const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
 // A fee is rounded up, so that the screen never shows less than what can be taken.
-const ethRounded = (wei: bigint, up = false) => formatTokenAmount((wei + (up ? 10n ** 9n - 1n : 0n)) / 10n ** 9n, 9, 2);
+const coinRounded = (wei: bigint, up = false) =>
+    formatTokenAmount((wei + (up ? 10n ** 9n - 1n : 0n)) / 10n ** 9n, 9, 2);
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
 type ViewProps = { network: BaseNetwork; accounts: Record<BaseRole, EvmAccount> };
@@ -117,7 +119,7 @@ function Account({ network, accounts }: ViewProps) {
 
     return (
         <Page className="base-x">
-            <Page.Top heading={t('title')} />
+            <Page.Top heading={t('title', { network: network.name })} />
             <Page.Main>
                 <div className="base-x__roles" role="tablist">
                     {(['owner', 'agent'] as const).map((r) => (
@@ -132,7 +134,9 @@ function Account({ network, accounts }: ViewProps) {
                         <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
                             {balance ? `${usdc(balance.usdc)} USDC` : '…'}
                         </Text.DynamicSize>
-                        <Text.Capture>{balance && t('eth', { amount: ethRounded(balance.eth) })}</Text.Capture>
+                        <Text.Capture>
+                            {balance && t('coin', { amount: coinRounded(balance.coin), coin: network.coin })}
+                        </Text.Capture>
                         {role === 'agent' && <Text.Capture>{t('agentNote')}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
@@ -202,7 +206,7 @@ function Account({ network, accounts }: ViewProps) {
                         <Card.RowDetails title={t('network')} value={network.name} />
                         <Card.RowDetails
                             title={t('fee')}
-                            value={t('feeValue', { amount: ethRounded(prepared.fee, true) })}
+                            value={t('feeValue', { amount: coinRounded(prepared.fee, true), coin: network.coin })}
                         />
                         <Text.Capture>{t('final')}</Text.Capture>
                         {problem}
@@ -235,7 +239,9 @@ function Account({ network, accounts }: ViewProps) {
 
 export default function Base() {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
-    const network = baseNetwork(useAtomValue(networkConfigurationAtom).genesisHash);
+    const { chain } = useParams();
+    const networks = usdcNetworks(useAtomValue(networkConfigurationAtom).genesisHash);
+    const network = networks.find(({ asset }) => asset.split(':')[0] === chain);
     const seed = useDecryptedSeedPhrase();
     const accounts = useMemo(
         () =>
@@ -247,10 +253,10 @@ export default function Base() {
                 : undefined,
         [seed]
     );
-    if (network && accounts) return <Account network={network} accounts={accounts} />;
+    if (network && accounts) return <Account key={network.id} network={network} accounts={accounts} />;
     return (
         <Page className="base-x">
-            <Page.Top heading={t('title')} />
+            <Page.Top heading="USDC" />
             <Page.Main>{!network && <Text.Capture>{t('unavailable')}</Text.Capture>}</Page.Main>
         </Page>
     );

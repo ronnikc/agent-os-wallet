@@ -52,8 +52,9 @@ const tools = [
     {
         name: 'pay_x402',
         description:
-            'Ask the wallet to pay an x402 service in USDC on Base. First request the service. It answers 402 with the header ' +
-            'PAYMENT-REQUIRED. Pass that header on unchanged. The wallet checks the price and the limits like propose_payment. ' +
+            'Ask the wallet to pay an x402 service in USDC, on a network that get_budget lists. First request the service. It ' +
+            'answers 402 with the header PAYMENT-REQUIRED. Pass that header on unchanged, or the JSON body of the answer if ' +
+            'there is no such header. The wallet checks the price and the limits like propose_payment. ' +
             'Then read payment_status until it has payment_signature, and send the same request again at once with the header ' +
             'PAYMENT-SIGNATURE set to it. Use the signature for this one request only. It expires after a few minutes.',
         inputSchema: {
@@ -64,7 +65,7 @@ const tools = [
                 payment_required: {
                     type: 'string',
                     maxLength: 8192,
-                    description: 'Value of the PAYMENT-REQUIRED header',
+                    description: 'Value of the PAYMENT-REQUIRED header, or the JSON body of the answer without it',
                 },
             },
             required: ['order', 'payment_required'],
@@ -84,8 +85,9 @@ const hints = {
     over_limit:
         'This is above a limit set by the owner. Network fees count too. Do not split the payment. The owner can edit the limits.',
     unsupported_offer:
-        'This wallet pays only an exact amount of USDC on the Base network that get_budget names. The service does not offer that.',
-    invalid_offer: 'This is not a PAYMENT-REQUIRED header of x402 version 2. Pass the header on unchanged.',
+        'This wallet pays only an exact amount of USDC on the networks that get_budget lists. The service does not offer that.',
+    invalid_offer:
+        'This is not the price of an x402 service. Pass the PAYMENT-REQUIRED header or the JSON body on unchanged.',
     unsupported_asset: 'The owner has not set a limit for this. The owner can add it in the wallet with Edit limits.',
     recipient_blocked: 'The owner has not allowed this recipient.',
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
@@ -243,7 +245,7 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Agent OS Wallet companion',
-        server: { name: server, version: '0.3.0' },
+        server: { name: server, version: '0.4.0' },
         instructions:
             'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',

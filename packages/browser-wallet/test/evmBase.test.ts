@@ -4,13 +4,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { mainnet, testnet } from '../src/shared/constants/networkConfiguration';
 import {
-    baseNetwork,
     baseSepolia,
     followTransfers,
     getBalance,
     loadTransfers,
     prepareTransfer,
     sendTransfer,
+    usdcNetworks,
+    xdcApothem,
 } from '../src/shared/evm/base';
 import { deriveEvmAccount } from '../src/shared/evm/signing';
 import vectors from './evmVectors.json';
@@ -19,7 +20,7 @@ const owner = deriveEvmAccount(vectors.seed, 0);
 const shop = vectors.addresses[7];
 const hex = (n: bigint | number) => `0x${n.toString(16)}`;
 
-/** A small Base server. `lose` drops the answers of a method, `refuse` answers with an error. */
+/** A small Ethereum-type server. `lose` drops the answers of a method, `refuse` answers with an error. */
 const chain = {
     usdc: 5_000_000n,
     eth: 10n ** 15n,
@@ -39,9 +40,15 @@ function answer(method: string, params: any[]): unknown {
         case 'eth_call':
             if (params[0].data.startsWith('0x70a08231')) {
                 // Only the official USDC contract is ever asked.
-                expect(params[0].to).toBe('0x036CbD53842c5426634e7929541eC2318f3dCF7e');
+                expect(params[0].to).toBe(
+                    chain.id === 51
+                        ? '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4'
+                        : '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
+                );
                 return hex(chain.usdc);
             }
+            // Only networks on top of Ethereum have this contract.
+            expect(chain.id).toBe(84532);
             return hex(1_000_000);
         case 'eth_getBalance':
             return hex(chain.eth);
@@ -97,18 +104,32 @@ beforeEach(() => {
 
 const prepare = (to = shop, amount = 1_000_000n) => prepareTransfer(baseSepolia, owner.address, to, amount);
 
-test('Base is offered on Testnet only, until the Mainnet test', () => {
-    expect(baseNetwork(testnet.genesisHash)).toBe(baseSepolia);
-    expect(baseNetwork(mainnet.genesisHash)).toBeUndefined();
-    expect(baseNetwork(undefined)).toBeUndefined();
+test('USDC is offered on test networks only, until the Mainnet test', () => {
+    expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem]);
+    expect(usdcNetworks(mainnet.genesisHash)).toEqual([]);
+    expect(usdcNetworks(undefined)).toEqual([]);
+});
+
+test('on XDC the fee is in XDC, and an address may start with xdc', async () => {
+    chain.id = 51;
+    const onXdc = (to: string) => prepareTransfer(xdcApothem, owner.address, to, 1_000_000n);
+    const prepared = await onXdc(shop.replace('0x', 'xdc'));
+    expect(prepared).toMatchObject({ to: shop, fee: 60_000n * 11_000_000n });
+    await expect(prepare(shop.replace('0x', 'xdc'))).rejects.toThrow('not a valid address');
+    await sendTransfer(xdcApothem, owner, prepared);
+    // Both networks use the same account, and each has its own list.
+    expect(await loadTransfers(baseSepolia, owner.address)).toEqual([]);
+    expect(await loadTransfers(xdcApothem, owner.address)).toHaveLength(1);
+    chain.eth = 0n;
+    await expect(onXdc(shop)).rejects.toThrow('needs a little XDC on XDC Apothem');
 });
 
 test('the balance is read from the official USDC contract', async () => {
-    expect(await getBalance(baseSepolia, owner.address)).toEqual({ usdc: 5_000_000n, eth: 10n ** 15n });
+    expect(await getBalance(baseSepolia, owner.address)).toEqual({ usdc: 5_000_000n, coin: 10n ** 15n });
 });
 
 test('a transfer that cannot work is refused before it is signed', async () => {
-    await expect(prepare('0x123')).rejects.toThrow('not a Base address');
+    await expect(prepare('0x123')).rejects.toThrow('not a valid address');
     await expect(prepare(shop.replace('C', 'c'))).rejects.toThrow('typing mistake');
     await expect(prepare(owner.address)).rejects.toThrow('sending from');
     await expect(prepare(baseSepolia.usdc.contract)).rejects.toThrow('lost');

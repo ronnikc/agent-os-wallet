@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ConcordiumGRPCClient } from '@concordium/web-sdk';
 import { accountIndex, BaseNetwork } from '@shared/evm/base';
 import { deriveEvmAccount } from '@shared/evm/signing';
-import { AgentId, endLink, registerKey, setReference } from './agentId';
+import { AgentId, endLink, linkOn, registerKey, setReference } from './agentId';
 import { short } from './model';
 import { Row } from './parts';
 import { Registry } from './registry';
@@ -19,8 +19,8 @@ type Props = {
     busy: string;
     act: (working: string, task: () => Promise<unknown>) => void;
 };
-/** Link the account of the agent on Base to its Agent ID, in public and only if the owner wants it. */
-export default function BaseLink({
+/** Link the account of the agent on one network to its Agent ID, in public and only if the owner wants it. */
+export default function UsdcLink({
     client,
     registry,
     id,
@@ -35,8 +35,13 @@ export default function BaseLink({
     const account = useMemo(() => deriveEvmAccount(seed, accountIndex.agent), [seed]);
     const [review, setReview] = useState(false);
     const [ending, setEnding] = useState(false);
-    const { base, open } = id;
-    const linked = Boolean(base?.registered && base.referenced);
+    const { links, open } = id;
+    const on = linkOn(id, network.id);
+    const sent = open?.namespace === network.id;
+    // The Agent ID refers to one account. An account on a second network only needs its own registration.
+    const second = Boolean(links?.some((l) => l.referenced && l !== on));
+    const linked = Boolean(on?.registered && (on.referenced || second));
+    const ends = on?.referenced ? 2 : 1;
     const waiting = Boolean(busy) || Boolean(open) || !ownerKey;
     const working = registry.sponsor ? 'Asking the sponsor…' : 'Sending…';
     const send = (task: (key: string) => Promise<unknown>) =>
@@ -49,18 +54,17 @@ export default function BaseLink({
             {busy || title}
         </button>
     );
-    const started = Boolean(base?.registered || open);
+    const started = Boolean(on?.registered || sent);
     const status = (linked && 'Linked in public') || (started && 'Not finished') || 'Not linked';
 
     return (
-        <section className="aw-base-link">
+        <section className="aw-usdc-link">
             <Row title={network.name}>{status}</Row>
             <Row title="Agent’s account">{short(account.address)}</Row>
             {!started && !review && (
                 <>
                     <small>
-                        Link this account, and a shop that gets USDC from your agent can find this Agent ID. Payments
-                        work without it.
+                        Shops that get USDC from this account can then find your Agent ID. Payments work without it.
                     </small>
                     <button
                         type="button"
@@ -70,19 +74,19 @@ export default function BaseLink({
                             setReview(true);
                         }}
                     >
-                        Link Base account
+                        Link this account
                     </button>
                 </>
             )}
             {!started && review && (
                 <>
                     <p>
-                        <strong>This link is public for good.</strong> Everyone can see that {short(account.address)} on
-                        Base and {owner} on Concordium belong together, with all their payments. You can end the link,
-                        but it stays in the history. Your name and identity data are not shown.
+                        <strong>This link is public for good.</strong> Everyone can see that {short(account.address)} on{' '}
+                        {network.name} and {owner} on Concordium belong together, with all their payments. You can end
+                        the link, but it stays in the history. Your name and identity data are not shown.
                     </p>
-                    <Row title="Network fee">{cost}, for each of 2 steps</Row>
-                    {step('Step 1 of 2: Register the Base account', (key) =>
+                    <Row title="Network fee">{second ? cost : `${cost}, for each of 2 steps`}</Row>
+                    {step(second ? 'Register the account' : 'Step 1 of 2: Register the account', (key) =>
                         registerKey(client, registry, id, key, network, account)
                     )}
                     <button type="button" disabled={Boolean(busy)} onClick={() => setReview(false)}>
@@ -90,14 +94,16 @@ export default function BaseLink({
                     </button>
                 </>
             )}
-            {base?.registered && !base.referenced && !open && (
+            {on?.registered && !linked && !open && (
                 <>
                     {!ending &&
-                        step('Step 2 of 2: Add it to the Agent ID', (key) => setReference(client, registry, id, key))}
+                        step('Step 2 of 2: Add it to the Agent ID', (key) =>
+                            setReference(client, registry, id, key, network.id)
+                        )}
                     <button
                         type="button"
                         disabled={waiting}
-                        onClick={() => send((key) => endLink(client, registry, id, key))}
+                        onClick={() => send((key) => endLink(client, registry, id, key, network.id))}
                     >
                         {ending ? 'Step 2 of 2: Revoke the registration' : 'Revoke the registration'}
                     </button>
@@ -110,8 +116,13 @@ export default function BaseLink({
             )}
             {linked && !open && ending && (
                 <>
-                    <small>Shops can then no longer find this Agent ID from a payment. This takes 2 steps.</small>
-                    {step('Step 1 of 2: Remove it from the Agent ID', (key) => endLink(client, registry, id, key))}
+                    <small>
+                        Shops can then no longer find this Agent ID from a payment.
+                        {ends === 2 && ' This takes 2 steps.'}
+                    </small>
+                    {step(ends === 2 ? 'Step 1 of 2: Remove it from the Agent ID' : 'Revoke the registration', (key) =>
+                        endLink(client, registry, id, key, network.id)
+                    )}
                     <button type="button" disabled={Boolean(busy)} onClick={() => setEnding(false)}>
                         Keep the link
                     </button>

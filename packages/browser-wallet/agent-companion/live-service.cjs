@@ -18,13 +18,13 @@ const forAgent = (o) => ({
     order: o.order,
     status: o.status,
     simulation: false,
-    network: o.asset === policy.usdc ? policy.baseNetworks[o.network].id : policy.networks[o.network],
+    network: policy.usdcNetwork(o.network, o.asset)?.id ?? policy.networks[o.network],
     asset: o.asset,
     amount: o.amount,
     decimals: o.decimals,
     payTo: o.payTo,
     ...(o.fee ? { networkFee: o.fee } : {}),
-    ...(o.hash && o.asset !== policy.usdc ? { transaction: o.hash } : {}),
+    ...(o.hash && !policy.isUsdc(o.asset) ? { transaction: o.hash } : {}),
     // Whoever has this signature can collect exactly this payment, until it expires.
     ...(o.payment ? { payment_signature: o.payment, usableUntil: o.expiry } : {}),
     ...(o.block ? { block: o.block } : {}),
@@ -89,8 +89,8 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 const left = (limit, used) => String(units(limit) > units(used) ? units(limit) - units(used) : 0n);
                 return {
                     asset,
-                    ...(asset === policy.usdc
-                        ? { network: policy.baseNetworks[grant.network].id, payer: grant.base, tool: 'pay_x402' }
+                    ...(policy.isUsdc(asset)
+                        ? { network: policy.usdcNetwork(grant.network, asset).id, payer: grant.base, tool: 'pay_x402' }
                         : {}),
                     decimals: caps.decimals,
                     perPayment: caps.per,
@@ -200,7 +200,7 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 );
                 // The agent hands a USDC payment to the shop itself. The hash is then the number of the signature.
                 requireThat(
-                    o.asset === policy.usdc
+                    policy.isUsdc(o.asset)
                         ? typeof payment === 'string' && /^[A-Za-z0-9+/]{1,12288}=*$/.test(payment)
                         : payment === undefined,
                     'invalid_transaction'

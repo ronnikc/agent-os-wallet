@@ -40,7 +40,7 @@ import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from
 import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
-import { baseNetwork } from '@shared/evm/base';
+import { usdcNetworks } from '@shared/evm/base';
 import { tokenQuery } from '../TokenDetails/selection';
 
 /** Hook loading every fungible token added to the account. */
@@ -320,7 +320,7 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
     const accountInfo = useAccountInfo(credential);
     const tokens = useAccountFungibleTokens(credential);
     const isSuspended = useSuspendedStatus(accountInfo);
-    const base = baseNetwork(useAtomValue(networkConfigurationAtom).genesisHash);
+    const usdcOn = usdcNetworks(useAtomValue(networkConfigurationAtom).genesisHash);
 
     useAutoAddPlt(accountInfo);
 
@@ -357,14 +357,17 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                         balanceBase={accountInfo.accountAmount.microCcdAmount}
                         microCcdPerEur={microCcdPerEur}
                     />
-                    {base && (
+                    {usdcOn.map(({ asset, name }) => (
                         <TokenItem
-                            onClick={() => nav(absoluteRoutes.home.base.path)}
+                            key={asset}
+                            onClick={() =>
+                                nav(generatePath(absoluteRoutes.home.usdc.path, { chain: asset.split(':')[0] }))
+                            }
                             thumbnail={<Usdc />}
                             symbol="USDC"
-                            balance={base.name}
+                            balance={name}
                         />
-                    )}
+                    ))}
                     {tokens.map((token) => (
                         <TokenItem
                             onClick={() =>

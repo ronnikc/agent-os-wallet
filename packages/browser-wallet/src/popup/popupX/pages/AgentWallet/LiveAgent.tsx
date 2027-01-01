@@ -9,7 +9,7 @@ import { usePrivateKey } from '@popup/shared/utils/account-helpers';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import { useGetTransactionFee, useTransactionSubmit } from '@popup/shared/utils/transaction-helpers';
 import { mainnet } from '@shared/constants/networkConfiguration';
-import { accountIndex, baseNetwork, getBalance, USDC_DECIMALS } from '@shared/evm/base';
+import { accountIndex, getBalance, isUsdcAsset, USDC_DECIMALS, UsdcAsset, usdcNetworks } from '@shared/evm/base';
 import { deriveEvmAccount, parseAddress } from '@shared/evm/signing';
 import { allowHost, hostReady } from './host';
 import {
@@ -41,7 +41,7 @@ import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
 import { registryOf } from './registry';
 import { Amount, Robot, Row } from './parts';
-import { assetName, checkUsdc, isUsdc, signUsdc, USDC } from './usdc';
+import { assetName, assetTitle, checkUsdc, isUsdc, networkOf, paysUsdc, signUsdc } from './usdc';
 
 const views = {
     identity: 'Agent ID',
@@ -192,7 +192,7 @@ function useGuard(onBusy: (busy: boolean) => void) {
     return { busy, error, guarded };
 }
 
-/** The same approval for USDC on Base. The wallet signs, the agent hands the payment to the shop. */
+/** The same approval for USDC. The wallet signs, the agent hands the payment to the shop. */
 function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: ReviewProps) {
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
     const seed = useDecryptedSeedPhrase();
@@ -218,7 +218,10 @@ function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: R
     return (
         <>
             <section className="aw-hero">
-                <small>{genesisHash === mainnet.genesisHash ? 'REAL FUNDS · BASE' : 'TEST MONEY · BASE SEPOLIA'}</small>
+                <small>
+                    {genesisHash === mainnet.genesisHash ? 'REAL FUNDS' : 'TEST MONEY'} ·{' '}
+                    {networkOf(genesisHash, order.asset)?.name.toUpperCase()}
+                </small>
                 <h3>{amountText(order)}</h3>
                 <small>To</small>
                 <code>{order.payTo}</code>
@@ -398,27 +401,34 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
             stopped = true;
         };
     }, [client, holder, view === 'home', state?.epoch]);
-    const base = baseNetwork(network.genesisHash);
+    const chains = usdcNetworks(network.genesisHash);
     const seed = useDecryptedSeedPhrase();
     /** The agent pays USDC from an account of its own, which comes from the same recovery phrase. */
     const baseAccount = useMemo(
-        () => (base && seed ? deriveEvmAccount(seed, accountIndex.agent).address : undefined),
-        [base, seed]
+        () => (chains.length && seed ? deriveEvmAccount(seed, accountIndex.agent).address : undefined),
+        [chains, seed]
     );
-    const paysUsdc = Boolean(grant?.rules.assets[USDC]);
-    const [heldUsdc, setHeldUsdc] = useState<bigint>();
+    const usdcAssets = Object.keys(grant?.rules.assets ?? {})
+        .filter(isUsdcAsset)
+        .join();
+    const [heldUsdc, setHeldUsdc] = useState<Partial<Record<UsdcAsset, bigint>>>({});
     useEffect(() => {
         let stopped = false;
-        setHeldUsdc(undefined);
-        if (base && grant?.base && paysUsdc && view === 'home')
-            getBalance(base, parseAddress(grant.base)).then(
-                ({ usdc }) => !stopped && setHeldUsdc(usdc),
-                () => undefined
-            );
+        const from = grant?.base;
+        setHeldUsdc({});
+        if (from && view === 'home')
+            chains
+                .filter(({ asset: a }) => usdcAssets.split(',').includes(a))
+                .forEach((chain) =>
+                    getBalance(chain, parseAddress(from)).then(
+                        ({ usdc }) => !stopped && setHeldUsdc((held) => ({ ...held, [chain.asset]: usdc })),
+                        () => undefined
+                    )
+                );
         return () => {
             stopped = true;
         };
-    }, [base, grant?.base, paysUsdc, view === 'home', state?.orders[0]?.status]);
+    }, [chains, grant?.base, usdcAssets, view === 'home', state?.orders[0]?.status]);
 
     function go(page: View) {
         setView(page);
@@ -613,9 +623,8 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
-    const addable = [...(baseAccount ? [{ id: USDC, decimals: USDC_DECIMALS }] : []), ...(heldTokens ?? [])].filter(
-        (t) => !limits[t.id]
-    );
+    const usdcTokens = baseAccount ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
+    const addable = [...usdcTokens, ...(heldTokens ?? [])].filter((t) => !limits[t.id]);
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
 
@@ -814,7 +823,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             <select value={asset} onChange={(e) => setAsset(e.target.value)}>
                                 {Object.keys(limits).map((a) => (
                                     <option key={a} value={a}>
-                                        {assetName(a)}
+                                        {assetTitle(network.genesisHash, a)}
                                     </option>
                                 ))}
                             </select>
@@ -843,7 +852,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                         if (!token) return;
                                         setLimits({
                                             ...limits,
-                                            [token.id]: token.id === USDC ? usdcStarter : blank(token.decimals),
+                                            [token.id]: isUsdcAsset(token.id) ? usdcStarter : blank(token.decimals),
                                         });
                                         setAsset(token.id);
                                     }}
@@ -851,7 +860,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     <option value="">Choose a token</option>
                                     {addable.map((t) => (
                                         <option key={t.id} value={t.id}>
-                                            {t.id === USDC ? `USDC on ${base?.name}` : t.id}
+                                            {assetTitle(network.genesisHash, t.id)}
                                         </option>
                                     ))}
                                 </select>
@@ -933,6 +942,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 {agentId && <Row title="Agent ID">#{agentId.token}</Row>}
                                 {Object.entries(rules.assets).map(([a, c]) => (
                                     <React.Fragment key={a}>
+                                        {isUsdcAsset(a) && (
+                                            <Row title="USDC on">{networkOf(network.genesisHash, a)?.name}</Row>
+                                        )}
                                         <Row title="Per payment, up to">
                                             {fromUnits(c.per, c.decimals)} {assetName(a)}
                                         </Row>
@@ -998,7 +1010,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                             client: agent,
                                             rules,
                                             ...(agentId ? { agentId } : {}),
-                                            ...(rules.assets[USDC] ? { base: baseAccount } : {}),
+                                            ...(paysUsdc(rules) ? { base: baseAccount } : {}),
                                         },
                                     });
                                     if (joining)
@@ -1087,9 +1099,16 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                         {stuck && button('Check unsent payment', () => show(stuck))}
                         <section>
                             {info && <Row title="CCD available">{microCcd(info.accountAvailableBalance)}</Row>}
-                            {heldUsdc !== undefined && (
-                                <Row title={`USDC on ${base?.name}`}>{fromUnits(String(heldUsdc), USDC_DECIMALS)}</Row>
-                            )}
+                            {chains.map(({ asset: a }) => {
+                                const held = heldUsdc[a];
+                                return (
+                                    held !== undefined && (
+                                        <Row title={assetTitle(network.genesisHash, a)} key={a}>
+                                            {fromUnits(held.toString(), USDC_DECIMALS)}
+                                        </Row>
+                                    )
+                                );
+                            })}
                             {relay.connected && !relay.connected.ended && (
                                 <Row title={`Through ${new URL(relay.connected.url).host}`}>
                                     {relay.connected.online ? 'Connected' : 'Connecting…'}
@@ -1109,7 +1128,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                 )}
                             </Row>
                             {Object.entries(grant.rules.assets).map(([a, c]) => (
-                                <Row title={`${assetName(a)} today`} key={a}>
+                                <Row title={`${assetTitle(network.genesisHash, a)} today`} key={a}>
                                     {fromUnits(state?.books[a]?.today ?? '0', c.decimals)} /{' '}
                                     {fromUnits(c.daily, c.decimals)}
                                 </Row>
@@ -1213,13 +1232,15 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     </Row>
                                 )}
                                 <small>{selected.origin}</small>
-                                {isUsdc(selected) && base && selected.hash && (
+                                {isUsdc(selected) && selected.hash && (
                                     <a
-                                        href={`${base.explorer}/address/${selected.payer}#tokentxns`}
+                                        href={`${networkOf(selected.network, selected.asset)?.explorer}/address/${
+                                            selected.payer
+                                        }`}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                     >
-                                        View the account on BaseScan ↗
+                                        View the account on the chain explorer ↗
                                     </a>
                                 )}
                                 {selected.hash && !isUsdc(selected) && (
@@ -1240,8 +1261,8 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                             {selected.status === 'submitted' && isUsdc(selected) && (
                                 <p>
                                     The agent has the signed payment and hands it to the service. If the service does
-                                    not collect it, the amount returns to your limits about half an hour after it
-                                    expired.
+                                    not collect it, the amount returns to your limits. That can take half an hour after
+                                    it expired.
                                 </p>
                             )}
                             {selected.status === 'submitted' && !isUsdc(selected) && (

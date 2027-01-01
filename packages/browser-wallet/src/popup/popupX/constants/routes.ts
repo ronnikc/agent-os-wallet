@@ -103,8 +103,9 @@ export const relativeRoutes = {
         receive: {
             path: 'receive',
         },
-        base: {
-            path: 'base',
+        /** USDC on one network, chosen by the first part of its asset name. */
+        usdc: {
+            path: 'usdc/:chain',
         },
         onramp: {
             path: 'onramp',

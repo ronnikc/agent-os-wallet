@@ -1,12 +1,19 @@
 import { testnet } from '@shared/constants/networkConfiguration';
 import { encodeCall, EvmAccount, parseAddress, signTransaction, TokenDomain } from './signing';
 
-/** USDC on Base. Only Circle's own contract is used, and no other token is accepted. */
+/** USDC on Base and XDC. Only Circle's own contracts are used, and no other token is accepted. */
+export type UsdcAsset = 'base:USDC' | 'xdc:USDC';
 export type BaseNetwork = {
+    /** The name in limits. The policy of the companion uses the same names. */
+    asset: UsdcAsset;
     /** The name of the network in x402 and in limits (CAIP-2). */
     id: string;
     name: string;
     chainId: number;
+    /** What the network fee of a normal transfer is paid in. */
+    coin: 'ETH' | 'XDC';
+    /** Networks on top of Ethereum charge for the space there as well. */
+    layerTwo: boolean;
     rpc: string;
     explorer: string;
     usdc: TokenDomain;
@@ -14,17 +21,34 @@ export type BaseNetwork = {
 export const USDC_DECIMALS = 6;
 // https://developers.circle.com/stablecoins/usdc-contract-addresses
 export const baseSepolia: BaseNetwork = {
+    asset: 'base:USDC',
     id: 'eip155:84532',
     name: 'Base Sepolia',
     chainId: 84532,
+    coin: 'ETH',
+    layerTwo: true,
     rpc: 'https://sepolia.base.org',
     explorer: 'https://sepolia.basescan.org',
     usdc: { name: 'USDC', version: '2', chainId: 84532, contract: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' },
 };
-/** The Base network that belongs to a Concordium network. Mainnet follows after the tests on Base Sepolia. */
-export const baseNetwork = (genesisHash?: string) => (genesisHash === testnet.genesisHash ? baseSepolia : undefined);
+export const xdcApothem: BaseNetwork = {
+    asset: 'xdc:USDC',
+    id: 'eip155:51',
+    name: 'XDC Apothem',
+    chainId: 51,
+    coin: 'XDC',
+    layerTwo: false,
+    rpc: 'https://rpc.apothem.network',
+    explorer: 'https://testnet.xdcscan.com',
+    usdc: { name: 'USDC', version: '2', chainId: 51, contract: '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4' },
+};
+const testNetworks = [baseSepolia, xdcApothem];
+const none: BaseNetwork[] = [];
+/** The networks with USDC next to a Concordium network. Mainnet follows after the tests. Always the same list object. */
+export const usdcNetworks = (genesisHash?: string) => (genesisHash === testnet.genesisHash ? testNetworks : none);
+export const isUsdcAsset = (asset: string): asset is UsdcAsset => testNetworks.some((n) => n.asset === asset);
 
-/** The accounts of this wallet on Base. The agent never pays from the account of the owner. */
+/** The accounts of this wallet on Base and XDC. Both networks use the same addresses. The agent never pays from the account of the owner. */
 export const accountIndex = { owner: 0, agent: 1 } as const;
 export type BaseRole = keyof typeof accountIndex;
 
@@ -60,13 +84,14 @@ function number(value: unknown): bigint {
 const call = async (network: BaseNetwork, to: string, data: string, block = 'latest') =>
     number(await rpc(network, 'eth_call', [{ to, data }, block]));
 
-export type BaseBalance = { usdc: bigint; eth: bigint };
+/** `coin` is what network fees are paid in. */
+export type BaseBalance = { usdc: bigint; coin: bigint };
 export async function getBalance(network: BaseNetwork, address: string): Promise<BaseBalance> {
-    const [usdc, eth] = await Promise.all([
+    const [usdc, coin] = await Promise.all([
         call(network, network.usdc.contract, encodeCall('balanceOf(address)', address)),
         rpc(network, 'eth_getBalance', [address, 'latest']).then(number),
     ]);
-    return { usdc, eth };
+    return { usdc, coin };
 }
 
 /** Whether a signed permission was already used. Every permission has its own random number. */
@@ -111,28 +136,30 @@ export async function prepareTransfer(
     recipient: string,
     amount: bigint
 ): Promise<PreparedTransfer> {
-    const to = parseAddress(recipient);
+    // XDC also writes its addresses with the letters xdc in front.
+    const to = parseAddress(network.coin === 'XDC' ? recipient.replace(/^xdc/i, '0x') : recipient);
     if (to === parseAddress(from)) throw new BaseError('This is the account that you are sending from.');
     if (to === parseAddress(network.usdc.contract) || /^0x0{40}$/.test(to))
         throw new BaseError('Money sent to this address is lost.');
     if (amount <= 0n) throw new BaseError('Enter an amount.');
     if (number(await rpc(network, 'eth_chainId', [])) !== BigInt(network.chainId))
         throw new BaseError('The server belongs to another network.');
-    const { usdc, eth } = await getBalance(network, from);
+    const { usdc, coin } = await getBalance(network, from);
     if (usdc < amount) throw new BaseError('There is not enough USDC in this account.');
     const data = encodeCall('transfer(address,uint256)', to, amount);
     const [nonce, tip, last, layerOne] = await Promise.all([
         rpc(network, 'eth_getTransactionCount', [from, 'pending']).then(number),
         rpc(network, 'eth_maxPriorityFeePerGas', []).then(number),
         rpc<{ baseFeePerGas: string }>(network, 'eth_getBlockByNumber', ['latest', false]),
-        call(network, gasOracle, encodeCall('getL1FeeUpperBound(uint256)', signedSize)),
+        network.layerTwo ? call(network, gasOracle, encodeCall('getL1FeeUpperBound(uint256)', signedSize)) : 0n,
     ]);
-    if (eth === 0n) throw new BaseError(`Sending needs a little ETH on ${network.name} for the network fee.`);
+    if (coin === 0n)
+        throw new BaseError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
     const used = number(await rpc(network, 'eth_estimateGas', [{ from, to: network.usdc.contract, data }]));
     const gas = (used * 12n) / 10n;
     const maxFeePerGas = number(last.baseFeePerGas) * 2n + tip;
     const fee = gas * maxFeePerGas + layerOne;
-    if (eth < fee) throw new BaseError(`There is not enough ETH on ${network.name} for the network fee.`);
+    if (coin < fee) throw new BaseError(`There is not enough ${network.coin} on ${network.name} for the network fee.`);
     return { to, amount, nonce: Number(nonce), gas, maxFeePerGas, maxPriorityFeePerGas: tip, fee };
 }
 

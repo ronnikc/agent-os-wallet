@@ -2,6 +2,18 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.4.0
+
+### Added
+
+-   Hold, receive and send USDC on XDC Apothem, the test network of XDC. The address is the same as on Base, the balance and the limits are separate. Network fees there are paid in XDC.
+-   Let an agent pay x402 services in USDC on XDC Apothem. `pay_x402` also takes the price from the JSON answer of shops that send no `PAYMENT-REQUIRED` header, such as those of XDC AI.
+-   Link the agent's account on XDC to its Agent ID. If the account on Base is linked already, one step is enough.
+
+### Fixed
+
+-   A changed journal of the companion could make the wallet look for a USDC payment in the wrong place, count it as not paid and give its amount back to the limits. The wallet now also compares network and account with its own record.
+
 ## 0.3.0
 
 ### Added

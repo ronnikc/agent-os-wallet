@@ -3,7 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom } from '@popup/store/settings';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
-import { baseNetwork } from '@shared/evm/base';
+import { usdcNetworks } from '@shared/evm/base';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import {
     adopt,
@@ -18,10 +18,10 @@ import {
     publishCard,
     saveId,
 } from './agentId';
-import BaseLink from './BaseLink';
 import { fromUnits, short } from './model';
 import { Row } from './parts';
 import { ownerFee, publicCard, Registry, tokenHex } from './registry';
+import UsdcLink from './UsdcLink';
 
 const FOLLOW_INTERVAL = 3000;
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
@@ -295,7 +295,6 @@ export default function Identity({
     ];
     const at = steps.findIndex((s) => !s.done);
     const heading = `Step ${at + 1} of ${steps.length}: ${steps[at]?.title}`;
-    const base = baseNetwork(registry.genesis);
     const then = isComplete(id) ? next(id) : undefined;
     function action() {
         if (!id) return null;
@@ -406,26 +405,28 @@ export default function Identity({
                     change(left);
                     if (!left.length) setForm('new');
                 })}
-            {isComplete(id) && base && seed && (
-                <BaseLink
-                    key={id.key}
-                    client={client}
-                    registry={registry}
-                    id={id}
-                    network={base}
-                    seed={seed}
-                    ownerKey={ownerKey}
-                    owner={label(id.owner)}
-                    cost={cost}
-                    busy={busy}
-                    act={(working, task) =>
-                        run(working, async () => {
-                            await task();
-                            await refresh();
-                        })
-                    }
-                />
-            )}
+            {isComplete(id) &&
+                seed &&
+                usdcNetworks(registry.genesis).map((chain) => (
+                    <UsdcLink
+                        key={id.key + chain.id}
+                        client={client}
+                        registry={registry}
+                        id={id}
+                        network={chain}
+                        seed={seed}
+                        ownerKey={ownerKey}
+                        owner={label(id.owner)}
+                        cost={cost}
+                        busy={busy}
+                        act={(working, task) =>
+                            run(working, async () => {
+                                await task();
+                                await refresh();
+                            })
+                        }
+                    />
+                ))}
             {isComplete(id) && (
                 <button type="button" disabled={Boolean(busy)} onClick={() => setForm('new')}>
                     Create another Agent ID

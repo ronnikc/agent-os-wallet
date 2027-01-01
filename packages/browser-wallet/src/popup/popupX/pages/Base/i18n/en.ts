@@ -1,10 +1,10 @@
 const t = {
-    title: 'USDC on Base',
+    title: 'USDC on {{network}}',
     test: 'Test money on {{network}}. It has no value.',
     owner: 'My account',
     agent: 'Agent account',
     agentNote: 'Your agent can only ever pay from this account. Fill it with what the agent may use.',
-    eth: '{{amount}} ETH for network fees',
+    coin: '{{amount}} {{coin}} for network fees',
     receive: 'Receive',
     send: 'Send',
     close: 'Back to the overview',
@@ -21,12 +21,12 @@ const t = {
     recipient: 'Recipient',
     network: 'Network',
     fee: 'Network fee',
-    feeValue: 'at most {{amount}} ETH',
+    feeValue: 'at most {{amount}} {{coin}}',
     final: 'A sent payment cannot be undone.',
     activity: 'Sent from this wallet',
     empty: 'Nothing sent yet.',
     status: { sent: 'Waiting for the network', done: 'Done', failed: 'Failed, nothing was sent', replaced: 'Not sent' },
-    unavailable: 'USDC on Base is available on Concordium Testnet for now. Choose Testnet in the network settings.',
+    unavailable: 'USDC is available next to Concordium Testnet for now. Choose Testnet in the network settings.',
 };
 
 export default t;

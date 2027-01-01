@@ -7,16 +7,27 @@ const networks = Object.freeze({
     '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478': 'mainnet',
     '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': 'testnet',
 });
-/** USDC on Base, next to each Concordium network. Only Circle's own contract counts. Mainnet follows after the tests. */
-const usdc = 'base:USDC';
-const baseNetworks = Object.freeze({
+/** USDC next to each Concordium network. Only Circle's own contracts count. Mainnet follows after the tests. */
+const usdcNetworks = Object.freeze({
     '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': {
-        id: 'eip155:84532',
-        contract: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
-        name: 'USDC',
-        version: '2',
+        'base:USDC': {
+            id: 'eip155:84532',
+            contract: '0x036cbd53842c5426634e7929541ec2318f3dcf7e',
+            name: 'USDC',
+            version: '2',
+        },
+        'xdc:USDC': {
+            id: 'eip155:51',
+            contract: '0xb5ab69f7bbada22b28e79c8ffaece55ef1c771d4',
+            name: 'USDC',
+            version: '2',
+        },
     },
 });
+const isUsdc = (asset) => asset === 'base:USDC' || asset === 'xdc:USDC';
+/** Where an asset lives, or undefined if it is not USDC on a network that belongs to this Concordium network. */
+const usdcNetwork = (network, asset) =>
+    Object.hasOwn(usdcNetworks, network) && isUsdc(asset) ? usdcNetworks[network][asset] : undefined;
 const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const reviewTime = 600000;
 const dayTime = 86400000;
@@ -37,7 +48,7 @@ function address(value) {
     return hex.slice(2, 66);
 }
 const isBase = (value) => typeof value === 'string' && value.startsWith('0x');
-/** An address on Base. The wallet checks the capital letters, which protect against typing mistakes. */
+/** An address on Base or XDC. The wallet checks the capital letters, which protect against typing mistakes. */
 function baseAddress(value) {
     requireThat(
         typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value) && !/^0x0+$/.test(value),
@@ -69,14 +80,14 @@ function checkRules(input, now) {
     const names = Object.keys(rules.assets);
     requireThat(names.length > 0 && names.length <= 16, 'invalid_policy');
     for (const name of names) {
-        requireThat(name === usdc || /^[A-Za-z0-9.%-]{1,128}$/.test(name), 'unsupported_asset');
+        requireThat(isUsdc(name) || /^[A-Za-z0-9.%-]{1,128}$/.test(name), 'unsupported_asset');
         const caps = rules.assets[name];
         fields(caps, ['decimals', 'per', 'daily', 'total', 'count']);
         requireThat(
             Number.isInteger(caps.decimals) &&
                 caps.decimals >= 0 &&
                 caps.decimals <= 255 &&
-                (!['CCD', usdc].includes(name) || caps.decimals === 6),
+                ((name !== 'CCD' && !isUsdc(name)) || caps.decimals === 6),
             'invalid_decimals'
         );
         requireThat(
@@ -122,7 +133,9 @@ function configure(state, input, now) {
     // The account that pays USDC. The wallet derives it from the recovery phrase of the owner.
     if (base !== undefined) baseAddress(base);
     requireThat(
-        !Object.hasOwn(rules.assets, usdc) || (base !== undefined && Object.hasOwn(baseNetworks, input.network)),
+        Object.keys(rules.assets).every(
+            (asset) => !isUsdc(asset) || (base !== undefined && usdcNetwork(input.network, asset))
+        ),
         'unsupported_asset'
     );
     requireThat(
@@ -181,50 +194,59 @@ function tidy(state, now) {
 }
 function propose(state, args, now, perHour) {
     fields(args, ['order', 'origin', 'payTo', 'asset', 'amount']);
-    requireThat(typeof args.asset === 'string' && args.asset !== usdc, 'unsupported_asset');
+    requireThat(typeof args.asset === 'string' && !isUsdc(args.asset), 'unsupported_asset');
     address(args.payTo);
     return enter(state, args, now, perHour);
 }
-/** The one offer of an x402 shop that this wallet can pay: an exact amount of Circle's USDC on the Base network of the grant. */
-function usdcOffer(state, header) {
-    requireThat(
-        typeof header === 'string' && header.length <= 8192 && /^[A-Za-z0-9+/_-]+=*$/.test(header),
-        'invalid_offer'
-    );
+/** Read the price of an x402 shop: the header in base64, or the JSON answer of shops that send no header. */
+function readPrice(text) {
+    requireThat(typeof text === 'string' && text.length <= 8192, 'invalid_offer');
+    const plain = text.trimStart().startsWith('{');
+    requireThat(plain || /^[A-Za-z0-9+/_-]+=*$/.test(text), 'invalid_offer');
     let price;
     try {
-        price = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+        price = JSON.parse(plain ? text : Buffer.from(text, 'base64').toString('utf8'));
     } catch {
         throw new Error('invalid_offer');
     }
-    requireThat(price?.x402Version === 2 && Array.isArray(price.accepts), 'invalid_offer');
-    requireThat(typeof price.resource?.url === 'string' && URL.canParse(price.resource.url), 'invalid_offer');
-    const base = state.grant && baseNetworks[state.grant.network];
-    const accepted = price.accepts.find(
-        (a) =>
-            base &&
-            a?.scheme === 'exact' &&
-            a.network === base.id &&
-            typeof a.asset === 'string' &&
-            a.asset.toLowerCase() === base.contract &&
-            a.extra?.name === base.name &&
-            a.extra.version === base.version &&
-            [undefined, 'eip3009'].includes(a.extra.assetTransferMethod)
-    );
+    requireThat([1, 2].includes(price?.x402Version) && Array.isArray(price.accepts), 'invalid_offer');
+    // Shops that speak both versions name the service only in the offers of version 1.
+    const url = price.accepts.find((a) => typeof a?.resource === 'string')?.resource;
+    const resource = price.resource ?? (url && { url });
+    requireThat(typeof resource?.url === 'string' && URL.canParse(resource.url), 'invalid_offer');
+    return { ...price, resource };
+}
+/** The first offer that this wallet can pay: an exact amount of Circle's USDC, for which the owner set a limit. */
+function usdcOffer(grant, text) {
+    const { accepts, resource, extensions } = readPrice(text);
+    const payable = Object.keys(grant.rules.assets).filter((asset) => usdcNetwork(grant.network, asset));
+    const assetOf = (a) =>
+        payable.find((asset) => {
+            const chain = usdcNetwork(grant.network, asset);
+            return (
+                a?.scheme === 'exact' &&
+                a.network === chain.id &&
+                typeof a.asset === 'string' &&
+                a.asset.toLowerCase() === chain.contract &&
+                a.extra?.name === chain.name &&
+                a.extra.version === chain.version &&
+                [undefined, 'eip3009'].includes(a.extra.assetTransferMethod)
+            );
+        });
+    const accepted = accepts.find(assetOf);
     requireThat(accepted, 'unsupported_offer');
     requireThat(Number.isSafeInteger(accepted.maxTimeoutSeconds) && accepted.maxTimeoutSeconds > 0, 'invalid_offer');
-    const { resource, extensions } = price;
-    return { resource, accepted, ...(extensions ? { extensions } : {}) };
+    return { asset: assetOf(accepted), offer: { resource, accepted, ...(extensions ? { extensions } : {}) } };
 }
 function proposeX402(state, args, now, perHour) {
     fields(args, ['order', 'payment_required']);
     requireThat(state.grant && !state.grant.paused, 'inactive');
-    requireThat(Object.hasOwn(state.grant.rules.assets, usdc), 'unsupported_asset');
-    const offer = usdcOffer(state, args.payment_required);
+    requireThat(Object.keys(state.grant.rules.assets).some(isUsdc), 'unsupported_asset');
+    const { asset, offer } = usdcOffer(state.grant, args.payment_required);
     const { payTo, amount } = offer.accepted;
     baseAddress(payTo);
     const { origin } = new URL(offer.resource.url);
-    return enter(state, { order: args.order, origin, payTo, asset: usdc, amount }, now, perHour, offer);
+    return enter(state, { order: args.order, origin, payTo, asset, amount }, now, perHour, offer);
 }
 /** Write a checked request into the journal. */
 function enter(state, args, now, perHour = Infinity, offer = undefined) {
@@ -295,8 +317,8 @@ function refund(state, o, now, reason) {
 }
 module.exports = {
     networks,
-    baseNetworks,
-    usdc,
+    isUsdc,
+    usdcNetwork,
     address,
     sameAccount,
     empty,
