@@ -5,14 +5,19 @@
 import {
     base,
     baseSepolia,
+    canClaim,
     canMove,
+    coinShort,
     deriveAccount,
     followMoves,
+    largestMove,
     Move,
     movesOf,
     nearTestnet,
+    prepareClaim,
     prepareMove,
     prepareTransfer,
+    sendClaim,
     sendMove,
     sendTransfer,
     solana,
@@ -23,6 +28,7 @@ import {
     xdcApothem,
 } from '../src/shared/usdc';
 import { burnCall } from '../src/shared/usdc/bridge';
+import { claimCall } from '../src/shared/usdc/claim';
 import { fromHex } from '../src/shared/evm/signing';
 import { burnMessage, fromBase58, solanaPublicKey, tokenAccountOf } from '../src/shared/solana/wire';
 // Made with viem, @solana/web3.js and @solana/spl-token from the layout of Circle's contracts.
@@ -51,13 +57,20 @@ const chain = {
     solanaAccounts: {} as Record<string, unknown>,
     solanaStatus: {} as Record<string, unknown>,
     down: '',
+    usedNonce: 0,
+    asked: [] as string[],
+    real: false,
 };
 let stored: Record<string, any> = {};
 const alarms = jest.fn();
 
-const tokenAccount = (of: string, amount: bigint) => {
+const treasuries = {
+    test: 'ApeG5MxqtV4mnVUojSCB7Y3QakgkeP22ZZ2bovXvoTcm',
+    real: 'ChivxhrvVrqw1gYTvY9H6FvQLb53ScCYow4EuZtHyW9F',
+};
+const tokenAccount = (of: string, amount: bigint, mint = solanaDevnet.mint) => {
     const data = Buffer.alloc(165);
-    data.set(fromBase58(solanaDevnet.mint), 0);
+    data.set(fromBase58(mint), 0);
     data.set(fromBase58(of), 32);
     data.writeBigUInt64LE(amount, 64);
     data[108] = 1;
@@ -70,6 +83,12 @@ const tokenAccount = (of: string, amount: bigint) => {
 const holdOnSolana = (amount: bigint, lamports = 10_000_000) => {
     chain.solanaAccounts = {
         [tokenAccountOf(solanaOwner.address, solanaDevnet.mint)]: tokenAccount(solanaOwner.address, amount),
+        ...Object.fromEntries(
+            [
+                [treasuries.test, solanaDevnet.mint],
+                [treasuries.real, solana.mint],
+            ].map(([to, mint]) => [tokenAccountOf(to, mint), tokenAccount(to, 0n, mint)])
+        ),
         [solanaOwner.address]: { owner: '1'.repeat(32), lamports, data: ['', 'base64'] },
     };
 };
@@ -77,9 +96,13 @@ const holdOnSolana = (amount: bigint, lamports = 10_000_000) => {
 function answer(url: string, method: string, params: any[]): unknown {
     switch (method) {
         case 'eth_chainId':
+            if (chain.real) return hex(url.includes('base') ? 8453 : 50);
             return hex(url.includes('apothem') ? 51 : 84532);
         case 'eth_call':
+            if (params[0].data.startsWith('0xfeb61724')) return hex(chain.usedNonce);
             return hex(params[0].data.startsWith('0x70a08231') ? chain.usdc : 1000);
+        case 'eth_blockNumber':
+            return hex(1000);
         case 'eth_getBalance':
             return hex(chain.coin);
         case 'eth_getTransactionCount':
@@ -129,6 +152,9 @@ beforeEach(() => {
         messages: undefined,
         solanaStatus: {},
         down: '',
+        usedNonce: 0,
+        asked: [],
+        real: false,
     });
     holdOnSolana(20_000_000n);
     stored = {};
@@ -158,7 +184,9 @@ beforeEach(() => {
         const url = String(input);
         if (url.startsWith('https://iris-api')) {
             // Test money never meets the service for real money.
-            expect(url.startsWith('https://iris-api-sandbox.circle.com/v2/')).toBe(true);
+            const service = chain.real ? 'https://iris-api.circle.com/v2/' : 'https://iris-api-sandbox.circle.com/v2/';
+            expect(url.startsWith(service)).toBe(true);
+            if (init?.method === 'POST') chain.asked.push(url.slice(service.length));
             if (chain.down === 'circle') throw new Error('offline');
             if (url.includes('/fees/')) {
                 chain.priceAsked.push(url.split('/fees/')[1]);
@@ -214,7 +242,7 @@ test('the calls are the same as with the usual libraries', () => {
     expect(Buffer.from(message).toString('hex')).toBe(vectors.solana);
 });
 
-test('only test money can move, and never between test money and real money', async () => {
+test('test money and real money never meet, and NEAR has no moves', async () => {
     const list = [baseSepolia, xdcApothem, solanaDevnet, nearTestnet, base, xdc, solana];
     const pairs = list.flatMap((a) => list.filter((b) => canMove(a, b)).map((b) => `${a.name} > ${b.name}`));
     expect(pairs).toEqual([
@@ -224,11 +252,57 @@ test('only test money can move, and never between test money and real money', as
         'XDC Apothem > Solana Devnet',
         'Solana Devnet > Base Sepolia',
         'Solana Devnet > XDC Apothem',
+        'Base > XDC Network',
+        'Base > Solana',
+        'XDC Network > Base',
+        'XDC Network > Solana',
+        'Solana > Base',
+        'Solana > XDC Network',
     ]);
-    await expect(prepareMove(base, xdc, owner.address, owner.address, 5_000_000n)).rejects.toThrow('yet');
-    await expect(prepareMove(baseSepolia, xdc, owner.address, owner.address, 5_000_000n)).rejects.toThrow('yet');
+    await expect(prepareMove(baseSepolia, xdc, owner.address, owner.address, 5_000_000n)).rejects.toThrow('another');
+    await expect(prepareMove(baseSepolia, nearTestnet, owner.address, 'a', 5_000_000n)).rejects.toThrow('yet');
     expect(fetch).not.toHaveBeenCalled();
     expect(list.every((n) => usdcNetworkOf(n.id) === n)).toBe(true);
+    expect([baseSepolia, base, xdc, solana].map(largestMove)).toEqual([undefined, 100n, 100n, 100n]);
+    expect([base, xdc, baseSepolia, solana].map(canClaim)).toEqual([true, true, true, false]);
+});
+
+test('real money: its own contracts, its own fee account, and at most 100 USDC', async () => {
+    chain.real = true;
+    chain.usdc = 200_000_000n;
+    const real = (amount: bigint) => prepareMove(base, xdc, owner.address, owner.address, amount);
+    await expect(real(100_000_001n)).rejects.toThrow('at most 100 USDC');
+    const prepared = await real(100_000_000n);
+    expect(prepared.fee).toBe(500_000n);
+    await sendMove(owner, prepared);
+    const move = await only(base);
+    const circle = '28b5a0e9c621a5badaa536219b3a228c8168cf5d';
+    expect(move.first).toContain(`095ea7b3${circle.padStart(64, '0')}${(99_500_000).toString(16).padStart(64, '0')}`);
+    expect(move.raw).toContain(circle);
+    expect(move.raw).toContain(base.usdc.contract.slice(2).toLowerCase());
+    expect(move.later?.raw).toContain(`a9059cbb${'9b99703ec8af274074b69c8350e8a397498f6222'.padStart(64, '0')}`);
+    expect([move.first, move.raw, move.later?.raw].join()).not.toContain(messenger);
+    expect([move.first, move.raw, move.later?.raw].join()).not.toContain(treasury);
+});
+
+test('a move from Solana waits until the account for the fee is open', async () => {
+    delete chain.solanaAccounts[tokenAccountOf(treasuries.test, solanaDevnet.mint)];
+    await expect(
+        prepareMove(solanaDevnet, baseSepolia, solanaOwner.address, owner.address, 5_000_000n)
+    ).rejects.toThrow('Moves from Solana Devnet are not open yet.');
+});
+
+test('the coin for fees is short, and never more than there is', () => {
+    const eth = (wei: bigint) => coinShort(base, wei);
+    expect([0n, 1n, 498_757_000_000_000n, 30_000_000_000_000_000n, 999_999_999_999_999_999n].map(eth)).toEqual([
+        '0.00',
+        '<0.00000001',
+        '0.0004987',
+        '0.03',
+        '0.9999',
+    ]);
+    expect([1_000_000_000_000_000_000n, 21_049_900_000_000_000_000n].map(eth)).toEqual(['1.00', '21.04']);
+    expect([30_000_000n, 500_000_000n, 5_000n].map((n) => coinShort(solana, n))).toEqual(['0.03', '0.50', '0.000005']);
 });
 
 test('the parts add up to what leaves the account', async () => {
@@ -428,4 +502,108 @@ test('without a connection a move stays as it was', async () => {
     (globalThis.fetch as jest.Mock).mockRejectedValue(new Error('offline'));
     expect(await followMoves()).toBe(true);
     expect((await only()).status).toBe('delivering');
+});
+
+describe('the owner delivers what Circle did not', () => {
+    // A real answer of Circle for a move from Base Sepolia to XDC Apothem, with the recipient replaced.
+    const message = (change: Record<number, string> = {}) =>
+        Object.entries({ 184: word(owner.address).slice(2), 344: '0'.repeat(64), ...change }).reduce(
+            (all, [at, value]) =>
+                all.slice(0, 2 + Number(at) * 2) + value + all.slice(2 + Number(at) * 2 + value.length),
+            vectors.message
+        );
+    const number = (n: bigint) => n.toString(16).padStart(64, '0');
+    const answerOf = (change?: Record<number, string>) => [
+        { status: 'complete', message: message(change), attestation: vectors.attestation, forwardTxHash: null },
+    ];
+    beforeEach(async () => {
+        await sendMove(owner, await toXdc());
+        const move = await only();
+        chain.receipts[move.hash] = 1;
+        chain.receipts[move.later?.hash as string] = 1;
+        await followMoves();
+        chain.sent = [];
+        chain.messages = answerOf();
+    });
+
+    test('the call is the same as with the usual library', () => {
+        expect(claimCall(vectors.message, vectors.attestation)).toBe(vectors.claim);
+    });
+
+    test('it arrives once, and only from the account it belongs to', async () => {
+        const move = await only();
+        const prepared = await prepareClaim(move);
+        // The fee that Circle really took is less than what the owner confirmed.
+        expect(prepared.amount).toBe(4_975_000n - 56_003n);
+        expect(prepared.amount).toBeGreaterThanOrEqual(BigInt(move.least));
+        const other = { ...owner, address: evmVectors.addresses[1] };
+        await expect(sendClaim(other, move, prepared)).rejects.toThrow('cannot sign');
+        await sendClaim(owner, move, prepared);
+        const { claim } = await only();
+        expect(chain.sent).toEqual([claim?.raw]);
+        expect(claim?.raw).toContain('e737e5cebeeba77efe34d4aa090756590b1ce275');
+        expect(claim?.raw).toContain(claimCall(message(), vectors.attestation).slice(2));
+        // Nothing else can use its number.
+        await expect(sendClaim(owner, move, prepared)).rejects.toThrow('Wait until');
+        const back = () => prepareMove(xdcApothem, baseSepolia, owner.address, owner.address, 5_000_000n);
+        await expect(sendMove(owner, await back())).rejects.toThrow('Wait until');
+        const transfer = await prepareTransfer(xdcApothem, owner.address, evmVectors.addresses[7], 1_000_000n);
+        await expect(sendTransfer(xdcApothem, owner, transfer)).rejects.toThrow('Wait until');
+
+        chain.receipts[claim?.hash as string] = 1;
+        expect(await followMoves()).toBe(false);
+        expect(await only()).toMatchObject({ status: 'arrived', arrival: claim?.hash, claim: { status: 'done' } });
+        await expect(prepareClaim(await only())).rejects.toThrow('cannot be delivered');
+        await expect(sendClaim(owner, move, prepared)).rejects.toThrow('already arrived');
+    });
+
+    test('if Circle is faster, its delivery counts', async () => {
+        const move = await only();
+        await sendClaim(owner, move, await prepareClaim(move));
+        chain.receipts[(await only()).claim?.hash as string] = 0;
+        chain.receipts[arrival] = 1;
+        chain.messages = [{ ...answerOf()[0], forwardTxHash: `0x${'00'.repeat(32)}`, destinationMintTxHash: arrival }];
+        expect(await followMoves()).toBe(false);
+        expect(await only()).toMatchObject({ status: 'arrived', arrival, claim: { status: 'failed' } });
+    });
+
+    test('what does not belong to this move is refused', async () => {
+        const move = await only();
+        const wrong: Record<number, string>[] = [
+            { 4: '00000012' },
+            { 8: '00000006' },
+            { 76: number(1n) },
+            { 184: word(evmVectors.addresses[1]).slice(2) },
+            { 216: number(1n) },
+            { 312: number(BigInt(move.delivery) + 1n) },
+        ];
+        // eslint-disable-next-line no-restricted-syntax
+        for (const change of wrong) {
+            chain.messages = answerOf(change);
+            // eslint-disable-next-line no-await-in-loop
+            await expect(prepareClaim(move)).rejects.toThrow('another move');
+        }
+        chain.messages = [{ ...answerOf()[0], attestation: 'PENDING' }];
+        await expect(prepareClaim(move)).rejects.toThrow('not confirmed');
+        chain.messages = [{ ...answerOf()[0], status: 'pending_confirmations' }];
+        await expect(prepareClaim(move)).rejects.toThrow('not confirmed');
+        chain.down = 'circle';
+        await expect(prepareClaim(move)).rejects.toThrow('not confirmed');
+        expect(chain.sent).toEqual([]);
+    });
+
+    test('an old confirmation is renewed, and one that was used is not used again', async () => {
+        const move = await only();
+        chain.messages = answerOf({ 344: number(1000n) });
+        await expect(prepareClaim(move)).rejects.toThrow('confirm this again');
+        expect(chain.asked).toEqual([`reattest/0x${vectors.message.slice(26, 90)}`]);
+        chain.messages = answerOf({ 344: number(1001n) });
+        await prepareClaim(move);
+        chain.usedNonce = 1;
+        await expect(prepareClaim(move)).rejects.toThrow('already arrived');
+        chain.usedNonce = 0;
+        chain.coin = 0n;
+        await expect(prepareClaim(move)).rejects.toThrow('a little XDC');
+        expect(chain.sent).toEqual([]);
+    });
 });

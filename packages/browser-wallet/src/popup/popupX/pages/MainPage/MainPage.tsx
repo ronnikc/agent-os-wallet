@@ -43,7 +43,15 @@ import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/set
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
-import { deriveAccount, getBalance, USDC_DECIMALS, UsdcNetwork, usdcNetworks } from '@shared/usdc';
+import {
+    Balance as UsdcBalance,
+    coinShort,
+    deriveAccount,
+    getBalance,
+    USDC_DECIMALS,
+    UsdcNetwork,
+    usdcNetworks,
+} from '@shared/usdc';
 import { tokenQuery } from '../TokenDetails/selection';
 
 /** Hook loading every fungible token added to the account. */
@@ -115,6 +123,8 @@ type TokenItemProps = {
     symbol: string;
     /** The network, for a token that is on several. */
     network?: string;
+    /** What the account has for the fees of that network. */
+    fees?: string;
     balance: string | ReactNode;
     balanceBase?: bigint;
     /** What it is worth, if that does not follow from the CCD rate. */
@@ -128,6 +138,7 @@ function TokenItem({
     thumbnail,
     symbol,
     network,
+    fees,
     isPlt,
     balance,
     balanceBase,
@@ -155,6 +166,7 @@ function TokenItem({
                             {staked && <Percent />}
                         </div>
                         {network && <Text.Capture>{network}</Text.Capture>}
+                        {fees && <Text.Capture>{fees}</Text.Capture>}
                         {isPlt && (
                             <div className="token-plt">
                                 <Shield />
@@ -185,7 +197,7 @@ function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
         () => (seed && index !== undefined ? deriveAccount(network, seed, index).address : undefined),
         [network, seed, index]
     );
-    const [held, setHeld] = useState<bigint>();
+    const [held, setHeld] = useState<UsdcBalance>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {
         setHeld(undefined);
@@ -196,8 +208,8 @@ function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
         const load = () =>
             getBalance(network, address)
                 .then(
-                    ({ usdc }) => {
-                        if (active) setHeld(usdc);
+                    (balance) => {
+                        if (active) setHeld(balance);
                     },
                     () => active && setFailed(true)
                 )
@@ -210,7 +222,10 @@ function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
             clearTimeout(timer);
         };
     }, [network, address]);
-    const amount = held === undefined ? undefined : formatTokenAmount(held, USDC_DECIMALS, 2, 2);
+    const amount = held === undefined ? undefined : formatTokenAmount(held.usdc, USDC_DECIMALS, 2, 2);
+    const { coin } = network;
+    const fees =
+        held && (held.coin ? t('fees', { amount: coinShort(network, held.coin), coin }) : t('noFees', { coin }));
     // One USDC is one dollar. Test money has no value.
     const worth = amount && (network.test ? t('testMoney') : `$${amount}`);
     return (
@@ -219,6 +234,7 @@ function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
             thumbnail={<Usdc />}
             symbol="USDC"
             network={network.name}
+            fees={fees}
             balance={amount ?? (failed ? t('unavailable') : '…')}
             worth={worth}
         />

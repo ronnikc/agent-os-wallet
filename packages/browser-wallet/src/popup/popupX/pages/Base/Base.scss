@@ -60,7 +60,8 @@
         }
     }
 
-    &__form {
+    &__form,
+    &__late {
         display: flex;
         flex-direction: column;
         gap: rem(12px);

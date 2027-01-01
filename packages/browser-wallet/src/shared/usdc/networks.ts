@@ -120,4 +120,18 @@ export const usdcNetworks = (genesisHash?: string) => {
 export const isUsdcAsset = (asset: string): asset is UsdcAsset => testNetworks.some((n) => n.asset === asset);
 export const chainLink = (network: UsdcNetwork, kind: 'tx' | 'address', value: string) =>
     `${network.explorer}/${(kind === 'tx' && network.explorerTx) || kind}/${value}${network.explorerSuffix ?? ''}`;
+/** What an account has for network fees, in four digits and never more than it has. */
+export function coinShort({ coinDecimals }: Pick<UsdcNetwork, 'coinDecimals'>, amount: bigint) {
+    const unit = 10n ** BigInt(coinDecimals);
+    const rest = (amount % unit).toString().padStart(coinDecimals, '0');
+    if (amount >= unit) return `${amount / unit}.${rest.slice(0, 2)}`;
+    const zeros = rest.search(/[1-9]/);
+    if (zeros < 0) return '0.00';
+    return zeros < 8
+        ? `0.${rest
+              .slice(0, zeros + 4)
+              .replace(/0+$/, '')
+              .padEnd(2, '0')}`
+        : '<0.00000001';
+}
 export const usdcNetworkOf = (id: string) => [...testNetworks, ...realNetworks].find((n) => n.id === id);

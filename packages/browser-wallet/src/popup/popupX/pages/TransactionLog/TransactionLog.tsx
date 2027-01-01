@@ -24,8 +24,10 @@ import ExternalLinkIcon from '@assets/svgX/UiKit/Interface/external-link.svg';
 
 import useCcdDrop from './useCcdDrop';
 import useTransactionPages from './useTransactionPages';
-import useTransactionGroups, { TransactionLogParams } from './util';
+import useUsdcPayments from './useUsdcPayments';
+import useTransactionGroups, { Entry, isUsdc, mergeEntries, TransactionLogParams } from './util';
 import TransactionElement, { TRANSACTION_ELEMENT_HEIGHT } from './TransactionElement';
+import UsdcElement from './UsdcElement';
 import { TransactionDetailsLocationState } from './TransactionDetails/TransactionDetails';
 
 function AccountActivity({ account }: { account: string }) {
@@ -50,22 +52,24 @@ const LIST_HEADER_HEIGHT = 36;
 
 interface InfiniteTransactionListProps {
     accountAddress: string;
-    transactions: BrowserWalletTransaction[];
+    transactions: Entry[];
     hasNextPage: boolean;
     isNextPageLoading: boolean;
     loadNextPage: () => Promise<void>;
     onTransactionClick(transaction: BrowserWalletTransaction): void;
 }
 
-const isHeader = (item: string | BrowserWalletTransaction): item is string => typeof item === 'string';
+const isHeader = (item: string | Entry): item is string => typeof item === 'string';
 
-const isHaveMemo = (item: string | BrowserWalletTransaction) => {
-    return typeof item !== 'string' && item?.memo;
+const isHaveMemo = (item: string | Entry) => {
+    return typeof item !== 'string' && !isUsdc(item) && item.memo;
 };
 
-const getKey = (item: string | BrowserWalletTransaction) =>
+const getKey = (item: string | Entry) => {
+    if (isHeader(item)) return item;
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    isHeader(item) ? item : item.transactionHash || item.id!;
+    return isUsdc(item) ? item.key : item.transactionHash || item.id!;
+};
 
 /**
  * An infinite scrolling list of transactions. Scrolling towards the bottom of the list
@@ -150,6 +154,7 @@ function InfiniteTransactionList({
                                         </Text.CaptureAdditional>
                                     );
                                 }
+                                if (isUsdc(item)) return <UsdcElement payment={item} style={style} />;
                                 return (
                                     <TransactionElement
                                         index={index}
@@ -201,6 +206,12 @@ function TransactionList({ onTransactionClick, account }: TransactionListProps) 
         ],
         [transactions, pendingTransactions]
     );
+    const payments = useUsdcPayments(accountAddress, (networks) => addToast(t('list.usdcMissing', { networks })));
+    const first = loading && !transactions.length;
+    const entries = useMemo(
+        () => mergeEntries(allTransactions, first ? [] : payments, hasNextPage),
+        [allTransactions, payments, first, hasNextPage]
+    );
     const [amount, setAmount] = useState<bigint>();
     const drop = useCcdDrop(accountAddress, addPendingTransaction, () => addToast(t('list.requestError')));
     const accountInfo = useAccountInfo(account);
@@ -218,7 +229,14 @@ function TransactionList({ onTransactionClick, account }: TransactionListProps) 
         </Page.Footer>
     );
 
-    if (allTransactions.length === 0) {
+    // Only a test network gives CCD away.
+    const requestCcd = !isMainnet(network) && (
+        <Page.Footer>
+            <Button.Main label={t('list.requestCcd')} disabled={drop.disabled} onClick={drop.request} />
+        </Page.Footer>
+    );
+
+    if (entries.length === 0) {
         if (loading || error) {
             return (
                 <Page>
@@ -229,22 +247,18 @@ function TransactionList({ onTransactionClick, account }: TransactionListProps) 
             );
         }
 
-        // If a test network then display button.
         return (
             <Page>
                 <Page.Top heading={t('title')} />
                 <Page.Main>{t('list.noTransactions')}</Page.Main>
-                {!isMainnet(network) && (
-                    <Page.Footer>
-                        <Button.Main label={t('list.requestCcd')} disabled={drop.disabled} onClick={drop.request} />
-                    </Page.Footer>
-                )}
+                {requestCcd}
             </Page>
         );
     }
 
     const txKey = transactions[0]?.transactionHash || transactions[0]?.id || '';
-    const listKey = `${accountAddress}${txKey}`;
+    // The list measures its rows once, so it starts again when payments appear between them.
+    const listKey = `${accountAddress}${txKey}${payments.map(({ key }) => key).join()}`;
 
     return (
         <Page className="transaction-log">
@@ -252,14 +266,14 @@ function TransactionList({ onTransactionClick, account }: TransactionListProps) 
                 <InfiniteTransactionList
                     key={listKey}
                     accountAddress={accountAddress}
-                    transactions={allTransactions}
+                    transactions={entries}
                     loadNextPage={loadNextPage}
                     hasNextPage={hasNextPage}
                     isNextPageLoading={loading}
                     onTransactionClick={onTransactionClick}
                 />
             </Page.Main>
-            {retry}
+            {retry || (!loading && !allTransactions.length && requestCcd)}
         </Page>
     );
 }

@@ -22,6 +22,8 @@ const t = {
     plt: 'PLT',
     testMoney: 'Test money',
     unavailable: 'No answer',
+    fees: '{{amount}} {{coin}} for fees',
+    noFees: 'No {{coin}} for fees yet',
     cta: {
         backup: 'Backup Your Wallet',
         keepSafe: 'Keep your account safe by making a copy of your wallet seed phrase',

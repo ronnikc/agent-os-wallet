@@ -1,0 +1,89 @@
+import { TFunction } from 'react-i18next';
+import { formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
+import { Move, Movement, SentTransfer, USDC_DECIMALS, UsdcNetwork, usdcNetworkOf } from '@shared/usdc';
+
+/** After this a move takes longer than usual. */
+const LATE = 30 * 60000;
+export const isLate = (m: Move) => m.status === 'delivering' && Date.now() - m.time > LATE;
+export const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
+export const networkName = (id: string) => usdcNetworkOf(id)?.name ?? id;
+const short = (address: string) =>
+    address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
+
+/** One line in a list of payments. */
+export type Payment = {
+    key: string;
+    /** Where the transaction behind `hash` is. */
+    network: UsdcNetwork;
+    hash: string;
+    time: number;
+    title: string;
+    other: string;
+    amount: string;
+    out: boolean;
+    /** Whether it is a move between networks. It is listed on both. */
+    isMove?: boolean;
+};
+type Records = { moves: Move[]; transfers: SentTransfer[]; found: Movement[] };
+
+/** What one account paid and received on one network, newest first. */
+export function paymentsOf(
+    t: TFunction<'x', 'base'>,
+    network: UsdcNetwork,
+    address: string,
+    { moves, transfers, found }: Records,
+    nameOf: (address: string) => string | undefined
+): Payment[] {
+    // A move is one line, although it is several transactions.
+    const ofMoves = moves.flatMap((m) => [m.hash, m.arrival, m.later?.hash, m.claim?.hash]);
+    const moveLine = (m: Move): Payment => {
+        const out = m.source === network.id && m.from === address;
+        const other = { network: networkName(out ? m.target : m.source) };
+        const title = {
+            sent: t('moveStarted'),
+            delivering: out ? t('movingTo', other) : t('movingFrom', other),
+            arrived: out ? t('movedTo', other) : t('movedFrom', other),
+            failed: t('status.failed'),
+            replaced: t('status.replaced'),
+        }[m.status];
+        return {
+            key: m.hash,
+            network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
+            hash: m.arrival && !out ? m.arrival : m.hash,
+            time: m.time,
+            title,
+            other: t(isLate(m) ? 'moveLate' : 'ownAccount'),
+            amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
+            out,
+            isMove: true,
+        };
+    };
+    return [
+        ...moves.map(moveLine),
+        // What the chain confirms replaces the own record of the same payment.
+        ...transfers
+            .filter(({ hash }) => !found.some((f) => f.hash === hash))
+            .map((sent) => ({
+                key: sent.hash,
+                network,
+                hash: sent.hash,
+                time: sent.time,
+                title: t(`status.${sent.status}`),
+                other: t('toShort', { address: short(sent.to) }),
+                amount: `−${usdc(sent.amount)} USDC`,
+                out: true,
+            })),
+        ...found
+            .filter(({ hash }) => !ofMoves.includes(hash))
+            .map(({ id, hash, time, out, other, amount }) => ({
+                key: id,
+                network,
+                hash,
+                time,
+                title: t(out ? 'status.done' : 'received'),
+                other: t(out ? 'toShort' : 'from', { address: nameOf(other) ?? short(other) }),
+                amount: `${out ? '−' : '+'}${usdc(amount)} USDC`,
+                out,
+            })),
+    ].sort((a, b) => b.time - a.time);
+}

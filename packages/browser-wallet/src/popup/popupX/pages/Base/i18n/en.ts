@@ -53,7 +53,18 @@ const t = {
     movingFrom: 'On its way from {{network}}',
     movedTo: 'Moved to {{network}}',
     movedFrom: 'Moved from {{network}}',
+    moveLeast: 'You can move {{least}} USDC or more at once.',
+    moveMost: 'You can move {{least}} to {{most}} USDC at once for now.',
+    moveOn: 'To send or move it on from {{network}} later, you need a little {{coin}} there.',
     moveLate: 'This takes longer than usual. Circle can still deliver it.',
+    lateTitle: 'USDC from {{network}} is late',
+    lateNote:
+        'At least {{amount}} USDC is on its way to you. Circle can still deliver it. You can also do it yourself, for a network fee in {{coin}}.',
+    lateSent: 'Your delivery of {{amount}} USDC is on its way.',
+    claim: 'Deliver it myself',
+    claimArrives: 'Arrives on {{network}}',
+    claimNote: 'It can arrive only once. If Circle is faster, this costs you no more than the network fee.',
+    claimConfirm: 'Deliver now',
     ownAccount: 'your own account',
     status: { sent: 'Waiting for the network', done: 'Sent', failed: 'Failed, nothing was sent', replaced: 'Not sent' },
     unavailable:

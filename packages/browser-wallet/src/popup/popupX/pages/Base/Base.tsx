@@ -20,6 +20,7 @@ import {
     Account as UsdcAccount,
     agentIndex,
     Balance,
+    canClaim,
     canMove,
     deriveAccount,
     chainLink,
@@ -30,30 +31,32 @@ import {
     getBalance,
     loadHistory,
     loadTransfers,
+    largestMove,
     Move,
     MOVE_FEE_PERCENT,
     Movement,
     movesOf,
+    prepareClaim,
+    PreparedClaim,
     PreparedMove,
     PreparedTransfer,
     prepareMove,
     prepareTransfer,
+    sendClaim,
     sendMove,
     sendTransfer,
     SentTransfer,
+    SMALLEST_MOVE,
     USDC_DECIMALS,
     UsdcNetwork,
-    usdcNetworkOf,
     usdcNetworks,
 } from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
 import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
+import { isLate, networkName, paymentsOf, usdc } from './payments';
 
 const REFRESH = 8000;
-// After this a move takes longer than usual.
-const LATE = 30 * 60000;
-const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
 // A fee is rounded up, so that the screen never shows less than what can be taken.
 function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) {
     const unit = 10n ** BigInt(coinDecimals - 9);
@@ -61,8 +64,6 @@ function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) 
 }
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
-const short = (address: string) =>
-    address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
 const dateOf = (time: number) =>
     new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -83,7 +84,9 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
     const state = useLocation().state as { receive?: string } | null;
     const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
     const [holder, setHolder] = useState(asked < 0 ? selected : asked);
-    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move'>(asked < 0 ? 'overview' : 'receive');
+    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move' | 'claim'>(
+        asked < 0 ? 'overview' : 'receive'
+    );
     const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
     const [found, setFound] = useState<Movement[]>([]);
@@ -94,6 +97,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
     const [moves, setMoves] = useState<Move[]>([]);
     const [target, setTarget] = useState<UsdcNetwork | undefined>(targets[0]);
     const [move, setMove] = useState<PreparedMove>();
+    const [claim, setClaim] = useState<{ move: Move; prepared: PreparedClaim }>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const { account, isAgent, index, name: holderName } = holders[holder];
@@ -158,65 +162,23 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             active = false;
         };
     }, [network, account.address, held]);
-    const nameOf = (id: string) => usdcNetworkOf(id)?.name ?? id;
-    // A move is one line, although it is up to three transactions.
-    const ofMoves = moves.flatMap((m) => [m.hash, m.arrival, m.later?.hash]);
-    const moveLine = (m: Move) => {
-        const out = m.source === network.id && m.from === account.address;
-        const other = { network: nameOf(out ? m.target : m.source) };
-        const title = {
-            sent: t('moveStarted'),
-            delivering: out ? t('movingTo', other) : t('movingFrom', other),
-            arrived: out ? t('movedTo', other) : t('movedFrom', other),
-            failed: t('status.failed'),
-            replaced: t('status.replaced'),
-        }[m.status];
-        const late = m.status === 'delivering' && Date.now() - m.time > LATE;
-        return {
-            key: m.hash,
-            network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
-            hash: m.arrival && !out ? m.arrival : m.hash,
-            time: m.time,
-            title,
-            other: t(late ? 'moveLate' : 'ownAccount'),
-            amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
-        };
-    };
-    const payments = [
-        ...moves.map(moveLine),
-        // What the chain confirms replaces the own record of the same payment.
-        ...transfers
-            .filter(({ hash }) => !found.some((f) => f.hash === hash))
-            .map((sent) => ({
-                key: sent.hash,
-                network,
-                hash: sent.hash,
-                time: sent.time,
-                title: t(`status.${sent.status}`),
-                other: t('toShort', { address: short(sent.to) }),
-                amount: `−${usdc(sent.amount)} USDC`,
-            })),
-        ...found
-            .filter(({ hash }) => !ofMoves.includes(hash))
-            .map(({ id, hash, time, out, other, amount: moved }) => ({
-                key: id,
-                network,
-                hash,
-                time,
-                title: t(out ? 'status.done' : 'received'),
-                other: t(out ? 'toShort' : 'from', {
-                    address:
-                        holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name ??
-                        short(other),
-                }),
-                amount: `${out ? '−' : '+'}${usdc(moved)} USDC`,
-            })),
-    ].sort((a, b) => b.time - a.time);
+    /** Moves to this account that Circle did not deliver in time. The owner can do it. */
+    const overdue = moves.filter(
+        (m) => isLate(m) && m.target === network.id && m.to === account.address && canClaim(network)
+    );
+    const payments = paymentsOf(
+        t,
+        network,
+        account.address,
+        { moves, transfers, found },
+        (other) => holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name
+    );
 
     const leave = () => {
         setView('overview');
         setPrepared(undefined);
         setMove(undefined);
+        setClaim(undefined);
         setError('');
     };
     const back = () => {
@@ -257,6 +219,17 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             setAmount('');
             leave();
         });
+    const checkClaim = (late: Move) =>
+        attempt(async () => {
+            setClaim({ move: late, prepared: await prepareClaim(late) });
+            setView('claim');
+        });
+    const confirmClaim = (wanted: { move: Move; prepared: PreparedClaim }) =>
+        attempt(async () => {
+            await sendClaim(account, wanted.move, wanted.prepared);
+            setMoves(await movesOf(network, account.address));
+            leave();
+        });
     const confirm = (transfer: PreparedTransfer) =>
         attempt(async () => {
             await sendTransfer(network, account, transfer);
@@ -265,6 +238,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             setAmount('');
             leave();
         });
+    const largest = largestMove(network);
     const problem = error && <ErrorMessage className="base-x__error">{error}</ErrorMessage>;
 
     return (
@@ -314,6 +288,24 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                                 />
                             )}
                         </div>
+                        {overdue.map((m) => (
+                            <Card key={m.hash} className="base-x__late">
+                                <Text.Main>{t('lateTitle', { network: networkName(m.source) })}</Text.Main>
+                                <Text.Capture>
+                                    {t(m.claim?.status === 'sent' ? 'lateSent' : 'lateNote', {
+                                        amount: usdc(m.least),
+                                        coin: network.coin,
+                                    })}
+                                </Text.Capture>
+                                {m.claim?.status !== 'sent' && (
+                                    <Button.Secondary
+                                        label={t('claim')}
+                                        onClick={() => checkClaim(m)}
+                                        disabled={busy}
+                                    />
+                                )}
+                            </Card>
+                        ))}
                         <Card>
                             <Text.Main>{t('activity')}</Text.Main>
                             {payments.map((p) => (
@@ -430,6 +422,15 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             onChange={(e) => setAmount(e.currentTarget.value)}
                         />
                         <Text.Capture>{t('moveNote', { name: holderName, percent: MOVE_FEE_PERCENT })}</Text.Capture>
+                        {target && (
+                            <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
+                        )}
+                        <Text.Capture>
+                            {t(largest === undefined ? 'moveLeast' : 'moveMost', {
+                                least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS, 0),
+                                most: largest?.toString(),
+                            })}
+                        </Text.Capture>
                         {problem}
                     </form>
                 )}
@@ -455,9 +456,28 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         {problem}
                     </Card>
                 )}
+                {view === 'claim' && claim && (
+                    <Card className="base-x__review">
+                        <Text.Capture>{t('claimArrives', { network: network.name })}</Text.Capture>
+                        <Text.HeadingBig>{`${usdc(claim.prepared.amount)} USDC`}</Text.HeadingBig>
+                        <Card.RowDetails
+                            title={t('fee')}
+                            value={t('feeValue', {
+                                amount: coinRounded(network, claim.prepared.coinFee, true),
+                                coin: network.coin,
+                            })}
+                        />
+                        <Card.RowDetails title={t('moveTo', { name: holderName })} value={claim.move.to} />
+                        <Text.Capture>{t('claimNote')}</Text.Capture>
+                        {problem}
+                    </Card>
+                )}
             </Page.Main>
             {view !== 'overview' && (
                 <Page.Footer>
+                    {view === 'claim' && claim && (
+                        <Button.Main label={t('claimConfirm')} onClick={() => confirmClaim(claim)} disabled={busy} />
+                    )}
                     {view === 'move' && !move && (
                         <Button.Main type="submit" form="base-move" label={t('check')} disabled={busy} />
                     )}

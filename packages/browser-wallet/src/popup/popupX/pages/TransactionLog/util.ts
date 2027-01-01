@@ -10,6 +10,7 @@ import {
 import { dateFromTimestamp } from 'wallet-common-helpers';
 import { AccountTransactionType } from '@concordium/web-sdk';
 import i18n from '@popup/shell/i18n';
+import type { Payment } from '@popup/popupX/pages/Base/payments';
 
 /** Convert Date object to local string only showing the current date. */
 export const onlyDate = (date?: number | Date | undefined) =>
@@ -20,11 +21,34 @@ export const onlyDate = (date?: number | Date | undefined) =>
         year: 'numeric',
     }).format(date)}`;
 
-export type TransactionsByDateTuple = [string, BrowserWalletTransaction[]];
+/** A transaction on Concordium, or a payment in USDC on another network. */
+export type Entry = BrowserWalletTransaction | Payment;
+export const isUsdc = (entry: Entry): entry is Payment => 'hash' in entry;
+/** In seconds, as on Concordium. */
+const timeOf = (entry: Entry) => (isUsdc(entry) ? BigInt(Math.floor(entry.time / 1000)) : entry.time);
 
-export default function useTransactionGroups(transactions: BrowserWalletTransaction[]): TransactionsByDateTuple[] {
+/**
+ * Both lists are sorted, newest first. While Concordium has older pages, older payments wait, because what is loaded
+ * later would appear above them.
+ */
+export function mergeEntries(transactions: BrowserWalletTransaction[], payments: Payment[], hasOlder: boolean) {
+    const entries: Entry[] = [];
+    let next = 0;
+    transactions.forEach((transaction) => {
+        while (next < payments.length && timeOf(payments[next]) > transaction.time) {
+            entries.push(payments[next]);
+            next += 1;
+        }
+        entries.push(transaction);
+    });
+    return hasOlder ? entries : [...entries, ...payments.slice(next)];
+}
+
+export type TransactionsByDateTuple = [string, Entry[]];
+
+export default function useTransactionGroups(transactions: Entry[]): TransactionsByDateTuple[] {
     const transactionGroups = useMemo(
-        () => Object.entries(groupBy(transactions, (t) => onlyDate(dateFromTimestamp(t.time)))),
+        () => Object.entries(groupBy(transactions, (entry) => onlyDate(dateFromTimestamp(timeOf(entry))))),
         [transactions]
     );
 
