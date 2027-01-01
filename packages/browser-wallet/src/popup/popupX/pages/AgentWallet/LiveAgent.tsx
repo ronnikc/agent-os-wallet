@@ -532,7 +532,7 @@ function LiveAgent(props: AgentProps) {
         }
     }
     // A rejected form keeps its message until the owner changes the input.
-    useEffect(() => setError(''), [limits, anyone, list, days, auto, passcode, code, relayAddress]);
+    useEffect(() => setError(''), [limits, anyone, list, days, auto, name, passcode, code, relayAddress]);
 
     function askLimits(host: string) {
         setName(appName(host));
@@ -613,7 +613,7 @@ function LiveAgent(props: AgentProps) {
         };
     }, []);
 
-    function reviewPermissions() {
+    function showTerms() {
         setRules({
             assets: Object.fromEntries(Object.entries(limits).map(([a, d]) => [a, toCaps(a, d)])),
             recipients: anyone ? null : parseRecipients(list),
@@ -622,12 +622,16 @@ function LiveAgent(props: AgentProps) {
         });
         go('confirm');
     }
+    function reviewPermissions() {
+        if (!name.trim()) throw new Error('Give this agent a name.');
+        showTerms();
+    }
     /** An agent on this computer asks to connect. */
     function answer(caller: LiveRequest) {
         setId(caller.id);
         setName(caller.requested);
         setTaken(caller.connected);
-        reviewPermissions();
+        showTerms();
     }
     // Wait for the agent to finish its setup, then show its request.
     const waiting = loaded && ['start', 'local'].includes(view) && !grant && hostReady();
@@ -723,6 +727,7 @@ function LiveAgent(props: AgentProps) {
             setList(grant.rules.recipients?.join(', ') ?? '');
             setAuto(Boolean(grant.rules.automatic));
             if (grant.rules.automatic) setDays((d) => (d === '0' ? '30' : d));
+            setName(grant.name);
         }
         setAsset('CCD');
         go('limits');
@@ -1026,6 +1031,10 @@ function LiveAgent(props: AgentProps) {
                 return (
                     <>
                         <label>
+                            Name of this agent
+                            <input value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
+                        </label>
+                        <label>
                             When the agent wants to pay
                             <select
                                 value={auto ? 'auto' : 'ask'}
@@ -1285,7 +1294,7 @@ function LiveAgent(props: AgentProps) {
                                         {
                                             epoch: fresh,
                                             profile: {
-                                                name: usable ? grant.name : name,
+                                                name: name.trim(),
                                                 payer: from,
                                                 network: network.genesisHash,
                                                 client: agent,
@@ -1400,7 +1409,7 @@ function LiveAgent(props: AgentProps) {
                                     }
                                     setName(grant?.name ?? '');
                                     setTaken(true);
-                                    reviewPermissions();
+                                    showTerms();
                                 },
                                 true
                             )}

@@ -2,6 +2,14 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.8.2
+
+### Changed
+
+-   Every Concordium account now has its own addresses on Base, XDC Network, Solana and NEAR, and the overview shows what the selected account holds there. Before, it showed the same USDC under every account. Nothing moved: the first account of the wallet keeps the addresses it had, and so does every agent. All of them come back from the recovery phrase.
+-   The page of USDC opens with the selected account and lists what arrived and what left, with a link to the explorer for older payments. Payments of nothing, which only place a false address in the list, are hidden.
+-   You can name your agents under **Change limits** or **Edit limits**. Before, an agent without a known app was only called “App on this computer”.
+
 ## 0.8.1
 
 ### Changed

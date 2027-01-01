@@ -11,7 +11,9 @@ import ErrorMessage from '@popup/popupX/shared/Form/ErrorMessage';
 import { Input } from '@popup/popupX/shared/Form/Input/Input';
 import Page from '@popup/popupX/shared/Page';
 import Text from '@popup/popupX/shared/Text';
-import { usdcPayers } from '@popup/popupX/pages/AgentWallet/payers';
+import { credentialsAtom, selectedAccountAtom } from '@popup/store/account';
+import { displayNameOrSplitAddress } from '@popup/shared/utils/account-helpers';
+import { firstAccount, usdcIndex, usdcPayers } from '@popup/popupX/pages/AgentWallet/payers';
 import { useCopyAddress } from '@popup/popupX/shared/utils/hooks';
 import { formatTokenAmount, normalizeTokenAmount, parseTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import {
@@ -20,10 +22,13 @@ import {
     Balance,
     deriveAccount,
     chainLink,
+    findHistory,
     firstAgentPayer,
     followTransfers,
     getBalance,
+    loadHistory,
     loadTransfers,
+    Movement,
     PreparedTransfer,
     prepareTransfer,
     sendTransfer,
@@ -44,28 +49,34 @@ function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) 
 }
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
-/** The owner comes first. Every agent pays from an account of its own. */
-type Holder = { name: string; account: UsdcAccount };
-type ViewProps = { network: UsdcNetwork; holders: Holder[] };
-function Account({ network, holders }: ViewProps) {
+const short = (address: string) =>
+    address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
+const dateOf = (time: number) =>
+    new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** Every Concordium account has USDC accounts of its own. An agent pays from those of its Concordium account. */
+type Holder = { name: string; index: number; isAgent: boolean; account: UsdcAccount };
+type ViewProps = { network: UsdcNetwork; holders: Holder[]; selected: number };
+function Account({ network, holders, selected }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
     // The page of an agent leads straight to the account that the owner should fill.
     const state = useLocation().state as { receive?: string } | null;
     const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
-    const [holder, setHolder] = useState(Math.max(asked, 0));
+    const [holder, setHolder] = useState(asked < 0 ? selected : asked);
     const [view, setView] = useState<'overview' | 'receive' | 'send'>(asked < 0 ? 'overview' : 'receive');
     const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
+    const [found, setFound] = useState<Movement[]>([]);
+    const [search, setSearch] = useState<'searching' | 'done' | 'notSearched'>('searching');
     const [to, setTo] = useState('');
     const [amount, setAmount] = useState('');
     const [prepared, setPrepared] = useState<PreparedTransfer>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const { account } = holders[holder];
-    const isAgent = holder > 0;
+    const { account, isAgent, name: holderName } = holders[holder];
     // The owner fills the agents, and takes money back.
-    const others = isAgent ? [holders[0]] : holders.slice(1);
+    const others = holders.filter((h, i) => i !== holder && !(isAgent && h.isAgent));
 
     const refresh = useCallback(async () => {
         const sent = await followTransfers(network, account.address);
@@ -94,6 +105,57 @@ function Account({ network, holders }: ViewProps) {
             clearTimeout(timer);
         };
     }, [refresh]);
+
+    const held = balance?.usdc;
+    useEffect(() => {
+        let active = true;
+        setFound([]);
+        loadHistory(network, account.address).then((list) => active && setFound(list));
+        return () => {
+            active = false;
+        };
+    }, [network, account.address]);
+    // A new balance is the sign that something arrived or left.
+    useEffect(() => {
+        if (held === undefined) return undefined;
+        let active = true;
+        setSearch('searching');
+        findHistory(network, account.address).then(
+            (list) => {
+                if (!active) return;
+                setFound(list);
+                setSearch('done');
+            },
+            () => active && setSearch('notSearched')
+        );
+        return () => {
+            active = false;
+        };
+    }, [network, account.address, held]);
+    const payments = [
+        // What the chain confirms replaces the own record of the same payment.
+        ...transfers
+            .filter(({ hash }) => !found.some((f) => f.hash === hash))
+            .map((sent) => ({
+                key: sent.hash,
+                hash: sent.hash,
+                time: sent.time,
+                title: t(`status.${sent.status}`),
+                other: t('toShort', { address: short(sent.to) }),
+                amount: `−${usdc(sent.amount)} USDC`,
+            })),
+        ...found.map(({ id, hash, time, out, other, amount: moved }) => ({
+            key: id,
+            hash,
+            time,
+            title: t(out ? 'status.done' : 'received'),
+            other: t(out ? 'toShort' : 'from', {
+                address:
+                    holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name ?? short(other),
+            }),
+            amount: `${out ? '−' : '+'}${usdc(moved)} USDC`,
+        })),
+    ].sort((a, b) => b.time - a.time);
 
     const leave = () => {
         setView('overview');
@@ -170,22 +232,32 @@ function Account({ network, holders }: ViewProps) {
                         </div>
                         <Card>
                             <Text.Main>{t('activity')}</Text.Main>
-                            {!transfers.length && <Text.Capture>{t('empty')}</Text.Capture>}
-                            {transfers.map((sent) => (
+                            {payments.map((p) => (
                                 <a
-                                    key={sent.hash}
+                                    key={p.key}
                                     className="base-x__transfer"
-                                    href={chainLink(network, 'tx', sent.hash)}
+                                    href={chainLink(network, 'tx', p.hash)}
                                     target="_blank"
                                     rel="noreferrer"
                                 >
                                     <span>
-                                        <Text.Capture>{t(`status.${sent.status}`)}</Text.Capture>
-                                        <Text.Capture>{`${sent.to.slice(0, 8)}…${sent.to.slice(-6)}`}</Text.Capture>
+                                        <Text.Main>{p.title}</Text.Main>
+                                        <Text.Capture>{p.other}</Text.Capture>
+                                        <Text.Capture>{dateOf(p.time)}</Text.Capture>
                                     </span>
-                                    <Text.Label>{`${usdc(sent.amount)} USDC`}</Text.Label>
+                                    <Text.Label>{p.amount}</Text.Label>
                                 </a>
                             ))}
+                            {search !== 'done' && <Text.Capture>{t(search)}</Text.Capture>}
+                            {search === 'done' && !payments.length && <Text.Capture>{t('empty')}</Text.Capture>}
+                            <a
+                                className="base-x__explorer"
+                                href={chainLink(network, 'address', account.address)}
+                                target="_blank"
+                                rel="noreferrer"
+                            >
+                                {t('explorer')}
+                            </a>
                         </Card>
                     </>
                 )}
@@ -194,6 +266,7 @@ function Account({ network, holders }: ViewProps) {
                         <DisplayAsQR value={account.address} bgColor="transparent" className="qr-card" />
                         <Text.Main>{account.address}</Text.Main>
                         <Text.Capture>{t('onlyBase', { network: network.name })}</Text.Capture>
+                        <Text.Capture>{t('linked', { name: holderName })}</Text.Capture>
                         <Button.Secondary label={t('copy')} onClick={() => copy(account.address)} />
                     </Card>
                 )}
@@ -210,7 +283,7 @@ function Account({ network, holders }: ViewProps) {
                         {others.map(({ name, account: { address } }) => (
                             <Button.Secondary
                                 key={address}
-                                label={isAgent ? t('toOwner') : t('toAgent', { name })}
+                                label={t('toAgent', { name })}
                                 onClick={() => setTo(address)}
                             />
                         ))}
@@ -275,26 +348,47 @@ export default function Base() {
     const networks = usdcNetworks(genesisHash);
     const network = networks.find(({ asset }) => asset.split(':')[0] === chain);
     const seed = useDecryptedSeedPhrase();
+    const current = useAtomValue(selectedAccountAtom);
+    const credentials = useAtomValue(credentialsAtom);
     const holders = useAsyncMemo(
         async () => {
             if (!seed || !network) return undefined;
-            const list: Holder[] = [{ name: t('owner'), account: deriveAccount(network, seed) }];
+            const holder = (name: string, index: number, isAgent = false): Holder => ({
+                name,
+                index,
+                isAgent,
+                account: deriveAccount(network, seed, index),
+            });
+            const named = (address?: string) =>
+                credentials.find((c) => c.address === address && c.credName)?.credName ?? t('owner');
+            const first = firstAccount(credentials);
+            const list = [holder(named(first), 0)];
             const agents = await usdcPayers(genesisHash);
             const indexes = await Promise.all(agents.map(({ payer }) => agentIndex(payer)));
-            agents.forEach(({ name }, i) => list.push({ name, account: deriveAccount(network, seed, indexes[i]) }));
-            // A restored wallet does not know its first agent any more, but money may still be there.
-            if (!(await firstAgentPayer())) {
-                const account = deriveAccount(network, seed, 1);
-                const held = await getBalance(network, account.address).catch(() => undefined);
-                if (held?.usdc || held?.coin) list.push({ name: t('earlier'), account });
-            }
-            return { id: network.id, list };
+            agents.forEach(({ name }, i) => list.push(holder(name, indexes[i], true)));
+            const index = current ? await usdcIndex(current, genesisHash, credentials) : 0;
+            if (!list.some((h) => h.index === index))
+                list.unshift(holder(displayNameOrSplitAddress(credentials.find((c) => c.address === current)), index));
+            // A restored wallet does not know its agents any more, but their money may still be there.
+            const forgotten = [
+                ...((await firstAgentPayer()) ? [] : [1]),
+                ...(first ? [await agentIndex(first)] : []),
+            ].filter((i) => !list.some((h) => h.index === i));
+            const found = await Promise.all(
+                forgotten.map(async (i) => {
+                    const earlier = holder(t('earlier'), i, true);
+                    const held = await getBalance(network, earlier.account.address).catch(() => undefined);
+                    return held?.usdc || held?.coin ? [earlier] : [];
+                })
+            );
+            list.push(...found.flat());
+            return { id: `${network.id}:${current}`, list, selected: list.findIndex((h) => h.index === index) };
         },
         undefined,
-        [seed, network]
+        [seed, network, current, credentials]
     );
-    if (network && holders?.id === network.id)
-        return <Account key={network.id} network={network} holders={holders.list} />;
+    if (network && holders?.id === `${network.id}:${current}`)
+        return <Account key={holders.id} network={network} holders={holders.list} selected={holders.selected} />;
     return (
         <Page className="base-x">
             <Page.Top heading="USDC" />

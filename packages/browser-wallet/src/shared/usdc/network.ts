@@ -27,6 +27,8 @@ export type EvmNetwork = Common & {
     chainId: number;
     /** Networks on top of Ethereum charge for the space there as well. */
     layerTwo: boolean;
+    /** Who searches for payments, over how many blocks at once, and how often for the first search. */
+    logs: { url: string; range: number; pages: number };
     usdc: TokenDomain;
 };
 export type SolanaNetwork = Common & { kind: 'solana'; mint: string };
@@ -35,6 +37,8 @@ export type NearNetwork = Common & {
     contract: string;
     /** A server that keeps old blocks. */
     archive: string;
+    /** Lists payments. There is none for the test network. */
+    transfers?: string;
 };
 export type UsdcNetwork = EvmNetwork | SolanaNetwork | NearNetwork;
 export const USDC_DECIMALS = 6;

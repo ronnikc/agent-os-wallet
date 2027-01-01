@@ -1,4 +1,5 @@
 import React, { ReactNode, useEffect, useMemo, useState } from 'react';
+import { useAsyncMemo } from 'wallet-common-helpers';
 import { generatePath, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAtom, useAtomValue } from 'jotai';
@@ -36,6 +37,7 @@ import Info from '@assets/svgX/info.svg';
 import Pause from '@assets/svgX/pause.svg';
 import Close from '@assets/svgX/UiKit/Interface/circled-x-cross-close.svg';
 import Tooltip from '@popup/popupX/shared/Tooltip';
+import { usdcIndex } from '@popup/popupX/pages/AgentWallet/payers';
 import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from '@popup/store/account';
 import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
@@ -168,13 +170,18 @@ function TokenItem({
 }
 
 const USDC_REFRESH = 20000;
-/** What the owner holds on one network. The account is the one that the page of this token opens with. */
-function UsdcBalance({ network, seed }: { network: UsdcNetwork; seed?: string }) {
+/** What the selected Concordium account holds on one network. The page of this token opens with the same account. */
+function UsdcBalance({ network, seed, index }: { network: UsdcNetwork; seed?: string; index?: number }) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
-    const address = useMemo(() => seed && deriveAccount(network, seed).address, [network, seed]);
+    const address = useMemo(
+        () => (seed && index !== undefined ? deriveAccount(network, seed, index).address : undefined),
+        [network, seed, index]
+    );
     const [held, setHeld] = useState<bigint>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {
+        setHeld(undefined);
+        setFailed(false);
         if (!address) return undefined;
         let active = true;
         let timer: ReturnType<typeof setTimeout>;
@@ -358,7 +365,19 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
     const tokens = useAccountFungibleTokens(credential);
     const isSuspended = useSuspendedStatus(accountInfo);
     const seed = useDecryptedSeedPhrase();
-    const usdcOn = usdcNetworks(useAtomValue(networkConfigurationAtom).genesisHash);
+    const { genesisHash } = useAtomValue(networkConfigurationAtom);
+    const usdcOn = usdcNetworks(genesisHash);
+    const credentials = useAtomValue(credentialsAtom);
+    const own = useAsyncMemo(
+        async () => ({
+            address: credential.address,
+            index: await usdcIndex(credential.address, genesisHash, credentials),
+        }),
+        undefined,
+        [credential.address, genesisHash, credentials]
+    );
+    // Never show the money of the account that was selected before.
+    const usdcAccount = own?.address === credential.address ? own.index : undefined;
 
     useAutoAddPlt(accountInfo);
 
@@ -404,7 +423,7 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                             thumbnail={<Usdc />}
                             symbol="USDC"
                             network={network.name}
-                            balance={<UsdcBalance network={network} seed={seed} />}
+                            balance={<UsdcBalance network={network} seed={seed} index={usdcAccount} />}
                         />
                     ))}
                     {tokens.map((token) => (
