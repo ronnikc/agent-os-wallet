@@ -1,15 +1,15 @@
 // Companion for real payments on Mainnet or Testnet. Node 22.16 or newer, no dependencies.
 // The build bundles this into one file, agent-companion.cjs. An agent runs it:
 //   node agent-companion.cjs setup --agent <name> --extension <id>
-//   node agent-companion.cjs wait              until the owner approves in the wallet
-//   node agent-companion.cjs call <tool> <json>
+//   node agent-companion.cjs wait <name>                 until the owner approves in the wallet
+//   node agent-companion.cjs call <name> <tool> <json>
 // Agents start "mcp" and the browser starts the native host. Both start the service when needed.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { runtime } = require('./runtime.cjs');
-const { service } = require('./live-service.cjs');
+const { seats } = require('./live-seats.cjs');
 const { requireThat } = require('./policy.cjs');
 const name = 'com.agent_os.wallet';
 const directory = '.agent-os-wallet';
@@ -93,7 +93,7 @@ const hints = {
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
     blocked_by_sandbox:
         'Your app stopped this command in its sandbox. Ask the owner to let the same command run outside the sandbox. ' +
-        'The MCP tools of concordium-agent-wallet are not affected. If you see them, get_budget tells you whether the wallet is connected.',
+        'The MCP tools of agent-os-wallet are not affected. If you see them, get_budget tells you whether the wallet is connected.',
 };
 const blocked = ['EPERM', 'EACCES', 'EROFS'];
 const windows = process.platform === 'win32';
@@ -249,17 +249,23 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Agent OS Wallet companion',
-        server: { name: server, version: '0.5.1' },
+        server: { name: server, version: '0.6.0' },
         instructions:
             'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',
         host: launcher,
         tools,
-        service,
+        service: (options) =>
+            seats({
+                ...options,
+                labels: Object.fromEntries(Object.entries(agents).map(([agent, [label]]) => [agent, label])),
+            }),
         entry,
         hints,
     });
     const [mode, ...rest] = process.argv.slice(2);
+    /** Commands copied from an earlier version do not name the agent. */
+    const named = () => (Object.hasOwn(agents, rest[0] ?? '') ? rest.shift() : undefined);
 
     async function setup() {
         const options = Object.fromEntries(
@@ -274,7 +280,7 @@ async function cli(source) {
         await connect({ role: 'agent', op: 'shutdown', args: {} }).catch(() => undefined);
         if (bundled && path.resolve(source) !== entry) fs.copyFileSync(source, entry);
         registerBrowsers(id, entry);
-        const command = { command: process.execPath, args: [entry, 'mcp'] };
+        const command = { command: process.execPath, args: [entry, 'mcp', options.agent] };
         let changed = [];
         let manual = options.agent === 'other';
         try {
@@ -283,7 +289,12 @@ async function cli(source) {
             manual = true;
             console.log(`Could not change the settings of ${label} (${e.message}). Add the server by hand.`);
         }
-        const { result, error } = await call({ role: 'agent', op: 'connect', args: { app: label } });
+        const { result, error } = await call({
+            role: 'agent',
+            agent: options.agent,
+            op: 'connect',
+            args: { app: label },
+        });
         requireThat(!error, error);
         console.log(`Installed: ${entry}`);
         for (const file of changed) console.log(`Added the MCP server "${server}" to: ${file}`);
@@ -293,12 +304,14 @@ async function cli(source) {
                 ? 'The wallet is already connected.'
                 : 'Next: the owner opens the wallet, selects the robot icon and approves the connection.'
         );
-        console.log(`Then run: "${process.execPath}" "${entry}" wait`);
+        console.log(`Then run: "${process.execPath}" "${entry}" wait ${options.agent}`);
+        console.log(`Until you see the MCP tools: "${process.execPath}" "${entry}" call ${options.agent} TOOL JSON`);
     }
     async function wait() {
+        const agent = named();
         // Shorter than the command time limit of common agents.
         for (const end = Date.now() + 90000; Date.now() < end; ) {
-            const { result, error } = await call({ role: 'agent', op: 'get_budget', args: {} });
+            const { result, error } = await call({ role: 'agent', agent, op: 'get_budget', args: {} });
             if (result) {
                 console.log('Connected.\n' + JSON.stringify(result, null, 2));
                 return;
@@ -310,17 +323,25 @@ async function cli(source) {
         process.exitCode = 2;
     }
     async function tool() {
+        const agent = named();
         requireThat(
             tools.some((t) => t.name === rest[0]),
             'unknown_tool'
         );
-        const { result, error } = await call({ role: 'agent', op: rest[0], args: JSON.parse(rest[1] || '{}') });
+        const { result, error } = await call({
+            role: 'agent',
+            agent,
+            op: rest[0],
+            args: JSON.parse(rest[1] || '{}'),
+        });
         console.log(JSON.stringify(error ? { error, hint: hints[error] } : result, null, 2));
         if (error) process.exitCode = 1;
     }
     if (!mode || mode === 'help') {
         console.log(
-            `Usage: setup --agent <${Object.keys(agents).join('|')}> --extension <id> | wait | call <tool> <json> | mcp`
+            `Usage: setup --agent <${Object.keys(agents).join(
+                '|'
+            )}> --extension <id> | wait <agent> | call <agent> <tool> <json> | mcp <agent>`
         );
         return;
     }

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
+import { useAsyncMemo } from 'wallet-common-helpers';
 import { ConcordiumGRPCClient } from '@concordium/web-sdk';
-import { deriveAccount, UsdcNetwork } from '@shared/usdc';
+import { agentIndex, deriveAccount, UsdcNetwork } from '@shared/usdc';
 import { AgentId, endLink, linkOn, registerKey, setReference } from './agentId';
 import { short } from './model';
 import { Row } from './parts';
@@ -30,8 +31,12 @@ export default function UsdcLink({
     cost,
     busy,
     act,
-}: Props): JSX.Element {
-    const account = useMemo(() => deriveAccount(network, seed, 'agent'), [network, seed]);
+}: Props): JSX.Element | null {
+    const account = useAsyncMemo(async () => deriveAccount(network, seed, await agentIndex(id.payer)), undefined, [
+        network,
+        seed,
+        id.payer,
+    ]);
     const [review, setReview] = useState(false);
     const [ending, setEnding] = useState(false);
     const { links, open } = id;
@@ -55,6 +60,7 @@ export default function UsdcLink({
     );
     const started = Boolean(on?.registered || sent);
     const status = (linked && 'Linked in public') || (started && 'Not finished') || 'Not linked';
+    if (!account) return null;
 
     return (
         <section className="aw-usdc-link">

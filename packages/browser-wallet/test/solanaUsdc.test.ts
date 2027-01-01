@@ -14,8 +14,8 @@ import {
 import { canReceive, readPayment } from '../src/shared/usdc/solana';
 import vectors from './solanaVectors.json';
 
-const owner = deriveAccount(solanaDevnet, vectors.seed, 'owner');
-const agent = deriveAccount(solanaDevnet, vectors.seed, 'agent');
+const owner = deriveAccount(solanaDevnet, vectors.seed);
+const agent = deriveAccount(solanaDevnet, vectors.seed, 1);
 const shop = vectors.accounts[2];
 const [ownerToken, agentToken, shopToken] = vectors.tokenAccounts;
 const { mint, blockhash } = vectors;

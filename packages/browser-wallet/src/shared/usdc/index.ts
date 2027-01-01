@@ -1,3 +1,5 @@
+// eslint-disable-next-line import/extensions
+import { sha256 } from '@noble/hashes/sha2.js';
 import { testnet } from '@shared/constants/networkConfiguration';
 import { deriveEvmAccount } from '@shared/evm/signing';
 import { deriveSolanaAccount } from '@shared/solana/wire';
@@ -56,12 +58,25 @@ export const isUsdcAsset = (asset: string): asset is UsdcAsset => testNetworks.s
 export const chainLink = (network: UsdcNetwork, kind: 'tx' | 'address', value: string) =>
     `${network.explorer}/${kind}/${value}${network.explorerSuffix ?? ''}`;
 
-/** The agent never pays from the account of the owner. */
-const accountIndex = { owner: 0, agent: 1 } as const;
-export type Role = keyof typeof accountIndex;
+const firstAgent = 'usdcFirstAgentV1';
+/** Before there were several agents, the only one used the second account. Its money and its public link stay there. */
+export const keepFirstAccounts = (payer: string) => chrome.storage.local.set({ [firstAgent]: payer });
+export const firstAgentPayer = async (): Promise<string | undefined> =>
+    (await chrome.storage.local.get(firstAgent))[firstAgent];
+/**
+ * The agent never pays from the account of the owner, which is number 0, and every agent has an account of its own.
+ * The number follows from the Concordium account that the agent pays from. So the recovery phrase alone finds all of
+ * them again, whatever this browser still knows.
+ */
+export async function agentIndex(payer: string) {
+    if ((await firstAgentPayer()) === payer) return 1;
+    const [a, b, c, d] = sha256(new TextEncoder().encode(`agent-os-wallet:usdc:${payer}`));
+    // Numbers below 2^31, above those that wallets count up to.
+    return 1000000 + (a % 127) * 2 ** 24 + b * 2 ** 16 + c * 2 ** 8 + d;
+}
 /** The accounts of this wallet. Base and XDC use the same addresses. */
-export const deriveAccount = ({ kind }: Pick<UsdcNetwork, 'kind'>, seed: string, role: Role): Account =>
-    (kind === 'solana' ? deriveSolanaAccount : deriveEvmAccount)(seed, accountIndex[role]);
+export const deriveAccount = ({ kind }: Pick<UsdcNetwork, 'kind'>, seed: string, index = 0): Account =>
+    (kind === 'solana' ? deriveSolanaAccount : deriveEvmAccount)(seed, index);
 
 export const getBalance = (network: UsdcNetwork, address: string): Promise<Balance> =>
     network.kind === 'solana' ? solana.getBalance(network, address) : evm.getBalance(network, address);

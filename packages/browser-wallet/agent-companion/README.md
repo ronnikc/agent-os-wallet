@@ -84,11 +84,13 @@ The relay is open source, and **Use another relay** takes any address. The defau
 | Command                             | Purpose                                                                                    |
 | ----------------------------------- | ------------------------------------------------------------------------------------------ |
 | `setup --agent NAME --extension ID` | Install in `~/.agent-os-wallet`, register with the installed browsers, add the MCP server  |
-| `wait`                              | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again |
-| `call TOOL JSON`                    | Use a tool without MCP, for example until the agent has been restarted                     |
+| `wait NAME`                         | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again |
+| `call NAME TOOL JSON`               | Use a tool without MCP, for example until the agent has been restarted                     |
 | `mcp`                               | MCP server over stdio. The agent starts it                                                 |
 
 `NAME` is `claude-desktop`, `claude-code`, `chatgpt`, `codex`, `antigravity`, `cursor` or `other`. `other` prints the MCP settings instead of writing them. Existing settings are kept and the original file is copied to `*.before-agent-os-wallet` first. The service starts by itself when the agent or the wallet needs it and keeps running in the background.
+
+Each `NAME` is an agent with its own limits, history and credential in the same file. Without a name, `mcp` is the agent that was connected before version 0.6.0, or the only one. The names are no security boundary: every program of the same user can use each of them, within its limits.
 
 Start on Testnet. On Mainnet, make the first payment a small one to an account you control.
 

@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { DisplayAsQR } from 'wallet-common-helpers';
+import { DisplayAsQR, useAsyncMemo } from 'wallet-common-helpers';
 import { networkConfigurationAtom } from '@popup/store/settings';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import Button from '@popup/popupX/shared/Button';
@@ -11,19 +11,21 @@ import ErrorMessage from '@popup/popupX/shared/Form/ErrorMessage';
 import { Input } from '@popup/popupX/shared/Form/Input/Input';
 import Page from '@popup/popupX/shared/Page';
 import Text from '@popup/popupX/shared/Text';
+import { usdcPayers } from '@popup/popupX/pages/AgentWallet/payers';
 import { useCopyAddress } from '@popup/popupX/shared/utils/hooks';
 import { formatTokenAmount, normalizeTokenAmount, parseTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import {
     Account as UsdcAccount,
+    agentIndex,
     Balance,
     deriveAccount,
     chainLink,
+    firstAgentPayer,
     followTransfers,
     getBalance,
     loadTransfers,
     PreparedTransfer,
     prepareTransfer,
-    Role,
     sendTransfer,
     SentTransfer,
     USDC_DECIMALS,
@@ -42,11 +44,13 @@ function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) 
 }
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
-type ViewProps = { network: UsdcNetwork; accounts: Record<Role, UsdcAccount> };
-function Account({ network, accounts }: ViewProps) {
+/** The owner comes first. Every agent pays from an account of its own. */
+type Holder = { name: string; account: UsdcAccount };
+type ViewProps = { network: UsdcNetwork; holders: Holder[] };
+function Account({ network, holders }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
-    const [role, setRole] = useState<Role>('owner');
+    const [holder, setHolder] = useState(0);
     const [view, setView] = useState<'overview' | 'receive' | 'send'>('overview');
     const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
@@ -55,8 +59,10 @@ function Account({ network, accounts }: ViewProps) {
     const [prepared, setPrepared] = useState<PreparedTransfer>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const account = accounts[role];
-    const other = accounts[role === 'owner' ? 'agent' : 'owner'];
+    const { account } = holders[holder];
+    const isAgent = holder > 0;
+    // The owner fills the agents, and takes money back.
+    const others = isAgent ? [holders[0]] : holders.slice(1);
 
     const refresh = useCallback(async () => {
         const sent = await followTransfers(network, account.address);
@@ -91,9 +97,9 @@ function Account({ network, accounts }: ViewProps) {
         setPrepared(undefined);
         setError('');
     };
-    const choose = (next: Role) => {
+    const choose = (next: number) => {
         leave();
-        setRole(next);
+        setHolder(next);
         setTo('');
         setAmount('');
     };
@@ -125,9 +131,15 @@ function Account({ network, accounts }: ViewProps) {
             <Page.Top heading={t('title', { network: network.name })} />
             <Page.Main>
                 <div className="base-x__roles" role="tablist">
-                    {(['owner', 'agent'] as const).map((r) => (
-                        <button key={r} type="button" role="tab" aria-selected={r === role} onClick={() => choose(r)}>
-                            {t(r)}
+                    {holders.map(({ name, account: { address } }, i) => (
+                        <button
+                            key={address}
+                            type="button"
+                            role="tab"
+                            aria-selected={i === holder}
+                            onClick={() => choose(i)}
+                        >
+                            {name}
                         </button>
                     ))}
                 </div>
@@ -140,7 +152,7 @@ function Account({ network, accounts }: ViewProps) {
                         <Text.Capture>
                             {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
-                        {role === 'agent' && <Text.Capture>{t('agentNote')}</Text.Capture>}
+                        {isAgent && <Text.Capture>{t('agentNote')}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
                             <Button.IconTile
@@ -189,10 +201,13 @@ function Account({ network, accounts }: ViewProps) {
                         }}
                     >
                         <Input label={t('to')} name="to" value={to} onChange={(e) => setTo(e.currentTarget.value)} />
-                        <Button.Secondary
-                            label={t(role === 'owner' ? 'toAgent' : 'toOwner')}
-                            onClick={() => setTo(other.address)}
-                        />
+                        {others.map(({ name, account: { address } }) => (
+                            <Button.Secondary
+                                key={address}
+                                label={isAgent ? t('toOwner') : t('toAgent', { name })}
+                                onClick={() => setTo(address)}
+                            />
+                        ))}
                         <Input
                             label={t('amount')}
                             name="amount"
@@ -247,17 +262,30 @@ function Account({ network, accounts }: ViewProps) {
 export default function Base() {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const { chain } = useParams();
-    const networks = usdcNetworks(useAtomValue(networkConfigurationAtom).genesisHash);
+    const { genesisHash } = useAtomValue(networkConfigurationAtom);
+    const networks = usdcNetworks(genesisHash);
     const network = networks.find(({ asset }) => asset.split(':')[0] === chain);
     const seed = useDecryptedSeedPhrase();
-    const accounts = useMemo(
-        () =>
-            seed && network
-                ? { owner: deriveAccount(network, seed, 'owner'), agent: deriveAccount(network, seed, 'agent') }
-                : undefined,
+    const holders = useAsyncMemo(
+        async () => {
+            if (!seed || !network) return undefined;
+            const list: Holder[] = [{ name: t('owner'), account: deriveAccount(network, seed) }];
+            const agents = await usdcPayers(genesisHash);
+            const indexes = await Promise.all(agents.map(({ payer }) => agentIndex(payer)));
+            agents.forEach(({ name }, i) => list.push({ name, account: deriveAccount(network, seed, indexes[i]) }));
+            // A restored wallet does not know its first agent any more, but money may still be there.
+            if (!(await firstAgentPayer())) {
+                const account = deriveAccount(network, seed, 1);
+                const held = await getBalance(network, account.address).catch(() => undefined);
+                if (held?.usdc || held?.coin) list.push({ name: t('earlier'), account });
+            }
+            return { id: network.id, list };
+        },
+        undefined,
         [seed, network]
     );
-    if (network && accounts) return <Account key={network.id} network={network} accounts={accounts} />;
+    if (network && holders?.id === network.id)
+        return <Account key={network.id} network={network} holders={holders.list} />;
     return (
         <Page className="base-x">
             <Page.Top heading="USDC" />

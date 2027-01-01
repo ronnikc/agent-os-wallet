@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAtomValue } from 'jotai';
 import { AccountAddress, AccountInfo, CcdAmount } from '@concordium/web-sdk';
@@ -15,14 +15,19 @@ import {
     AutomaticRequest,
     AutomaticState,
     callCompanion,
+    Connection,
+    forgetAgent,
     exclusive,
     LiveCaps,
-    findRequest,
+    findRequests,
     inEuro,
     isRemote,
+    loadAgents,
+    newRemote,
     liveInstructions,
     LiveGrant,
     LiveOrder,
+    LiveRequest,
     LiveRules,
     LiveState,
     parseRecipients,
@@ -31,8 +36,6 @@ import {
     release,
     sameAccount,
     settle,
-    Transport,
-    viaRelay,
 } from './live';
 import { appName, askRelay, defaultRelay, RelayStatus, reloadHint } from './relay';
 import Identity, { explorerLink } from './Identity';
@@ -40,10 +43,23 @@ import { AgentId, isComplete, loadIds, prefer } from './agentId';
 import { fromUnits, short, toUnits } from './model';
 import { registryOf } from './registry';
 import { Amount, Robot, Row } from './parts';
-import { agentAccounts, assetName, assetTitle, checkUsdc, isUsdc, networkOf, payerOf, usedAccounts } from './usdc';
+import {
+    agentAccounts,
+    assetName,
+    assetTitle,
+    checkUsdc,
+    isUsdc,
+    networkOf,
+    payerOf,
+    paysUsdc,
+    usedAccounts,
+} from './usdc';
 
 const views = {
+    agents: 'Your agents',
     identity: 'Agent ID',
+    gone: 'No answer',
+    account: 'An account for this agent',
     start: 'Where is your agent?',
     local: 'Agent on this computer',
     cloud: 'Agent in a browser tab or on a phone',
@@ -212,12 +228,13 @@ function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: R
         guarded(() =>
             exclusive(async () => {
                 if (!seed) throw new Error('The payer account is not ready. Try again in a moment.');
+                const accounts = await agentAccounts(seed, grant.payer);
                 const sign = await checkUsdc(genesisHash, order, grant);
                 await send('claim', { id: order.id, fee: '0' });
                 try {
                     await send('signed', {
                         id: order.id,
-                        ...sign(agentAccounts(seed)),
+                        ...sign(accounts),
                     });
                 } catch {
                     // If the companion did record the signature, it refuses this and the chain decides.
@@ -360,22 +377,41 @@ type Props = {
     /** Open the page of the wallet that sends CCD from one account of the owner to the other. */
     fund: (from: string, to: string) => void;
 };
-export default function LiveAgent({ accounts, close, resume, review, create, fund }: Props) {
+type AgentProps = Props & {
+    /** The connected agent on this page. Without it the page connects a new one. */
+    agent?: string;
+    /** All connected agents. */
+    agents: Connection[];
+    /** Read the connected agents again after a change. */
+    reload: () => Promise<void>;
+    /** Show the list of agents, one of them, or the steps for a new one. */
+    open: (to: 'list' | 'new' | string) => void;
+};
+function LiveAgent(props: AgentProps) {
+    const { agent: shown, agents, open, reload, accounts: all, close, resume, review, create, fund } = props;
     const client = useAtomValue(grpcClientAtom);
     const network = useAtomValue(networkConfigurationAtom);
     const registry = registryOf(network.genesisHash);
     const isMainnet = network.genesisHash === mainnet.genesisHash;
+    /** The agent that this page is about. A new one gets its ID when it asks to connect. */
+    const [id, setId] = useState(shown);
+    const others = agents.filter((a) => a.id !== id);
+    const takenBy = (address: string) =>
+        others.find((a) => a.grant?.network === network.genesisHash && a.grant.payer === address)?.grant;
+    /** Each agent pays from its own account, so that its limits and its history stay its own. */
+    const accounts = all.filter((a) => !takenBy(a.address));
     const [view, setView] = useState<View>('start');
     const [state, setState] = useState<LiveState>();
     const [ids, setIds] = useState<AgentId[]>([]);
     const [name, setName] = useState('');
     const [loaded, setLoaded] = useState(false);
     const [taken, setTaken] = useState(false);
-    /** An agent on this computer that already asked to connect. */
-    const [caller, setCaller] = useState('');
+    const connection = agents.find((a) => a.id === shown);
+    /** The agents on this computer that already asked to connect. */
+    const [callers, setCallers] = useState<LiveRequest[]>([]);
     const [instructions, setInstructions] = useState('');
     const [copied, setCopied] = useState('');
-    const [payer, setPayer] = useState(accounts[accounts.length - 1].address);
+    const [payer, setPayer] = useState(connection?.grant?.payer ?? (accounts[accounts.length - 1] ?? all[0]).address);
     /** The Agent ID that the owner picked for the next connection. */
     const [chosen, choose] = useState<string>();
     /** The connected agent gets another Agent ID with another account. Until that is approved, nothing changes. */
@@ -402,19 +438,18 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
     const dialog = useRef<HTMLDialogElement>(null);
     const grant = state?.grant ?? undefined;
     const usable =
-        !switching && grant && grant.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
+        !switching && grant && grant.network === network.genesisHash && all.some((a) => a.address === grant.payer);
     const holder = switching ? payer : grant?.payer ?? payer;
+    const link = id ? relay.connected?.[id] : undefined;
     /** The agent is outside this computer, connected or about to be. */
-    const remote = relay.asking ?? relay.connected;
+    const remote = (!grant && relay.asking) || link;
     const [balance, setBalance] = useState<{ holder: string; info: AccountInfo }>();
     // An answer about another account can arrive late. Never show it for this one.
     const info = balance?.holder === holder ? balance.info : undefined;
     // The owner of the ID fills up the agent's account. Without an ID it is the first other account.
     const source =
-        ids.find(
-            (id) =>
-                id.token && id.payer === holder && id.owner !== holder && accounts.some((a) => a.address === id.owner)
-        )?.owner ?? accounts.find((a) => a.address !== holder)?.address;
+        ids.find((i) => i.token && i.payer === holder && i.owner !== holder && all.some((a) => a.address === i.owner))
+            ?.owner ?? all.find((a) => a.address !== holder)?.address;
     // An agent that pays only in USDC needs no CCD.
     const needsCcd = Object.keys(grant?.rules.assets ?? {}).some((a) => !isUsdcAsset(a));
     const isLow = needsCcd && info && info.accountAvailableBalance.microCcdAmount < lowBalance;
@@ -430,8 +465,6 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
     }, [client, holder, view === 'home', state?.epoch]);
     const chains = usdcNetworks(network.genesisHash);
     const seed = useDecryptedSeedPhrase();
-    /** The agent pays USDC from an account of its own, which comes from the same recovery phrase. */
-    const usdcAccounts = useMemo(() => (chains.length && seed ? agentAccounts(seed) : undefined), [chains, seed]);
     const usdcAssets = Object.keys(grant?.rules.assets ?? {})
         .filter(isUsdcAsset)
         .join();
@@ -483,15 +516,18 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
     }
     const epoch = state?.epoch;
     const send = useCallback(
-        async (op: string, args: Record<string, unknown> = {}, transport?: Transport) => {
+        async (op: string, args: Record<string, unknown> = {}, target = id) => {
+            if (!target) throw new Error('Connect your agent first.');
             // Stop at once, even when the companion does not answer.
-            if (['configure', 'lock', 'revoke'].includes(op)) setSession(await automatic({ action: 'stop' }));
+            if (['configure', 'lock', 'revoke'].includes(op))
+                setSession(await automatic({ action: 'stop', agent: target }));
             const bound = ['configure', 'claim', 'signed', 'decline', 'revoke'].includes(op);
-            const next = await callCompanion(op, bound ? { epoch, ...args } : args, transport);
-            setState(next);
+            const next = await callCompanion(target, op, bound ? { epoch, ...args } : args);
+            // The answer to a revoke is empty. This page then closes.
+            setState(op === 'revoke' ? undefined : next);
             return next;
         },
-        [epoch]
+        [epoch, id]
     );
 
     useEffect(() => {
@@ -505,14 +541,30 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                 setOutdated(messageOf(e) === reloadHint);
                 return {};
             });
-            const far = await isRemote();
-            const next = far || hostReady() ? await callCompanion('status').catch(() => undefined) : undefined;
+            const next =
+                id && (isRemote(id) || hostReady())
+                    ? await callCompanion(id, 'status').catch((e) => {
+                          setOffline(messageOf(e));
+                          return undefined;
+                      })
+                    : undefined;
             if (cancelled) return;
             setRelay(cloud);
-            if (cloud.connected) setRelayAddress(cloud.connected.url);
+            const [used] = Object.entries(cloud.connected ?? {}).sort(([a]) => (a === id ? -1 : 1));
+            if (used) setRelayAddress(used[1].url);
             setIds(saved);
-            const ready = saved.find((id) => isComplete(id) && accounts.some((a) => a.address === id.payer));
-            if (ready) setPayer(ready.payer);
+            if (id && !next?.grant) {
+                go('gone');
+                return;
+            }
+            const ready = saved.find((i) => isComplete(i) && accounts.some((a) => a.address === i.payer));
+            // Never suggest the account of the owner for one more agent.
+            const spare = accounts.filter(
+                ({ address }) =>
+                    address !== all[0].address && !saved.some((i) => i.owner === address && i.payer !== address)
+            );
+            if (!id)
+                setPayer(ready?.payer ?? (spare[spare.length - 1] ?? accounts[accounts.length - 1] ?? all[0]).address);
             if (!next?.grant) {
                 // The owner left to look up a recipient after the code was accepted.
                 if (cloud.asking) {
@@ -520,13 +572,13 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                     return;
                 }
                 // A new agent gets its ID first. The owner can skip that.
-                if (!ready && !resume) go('identity');
+                if (!ready && !resume) go(agents.length && !spare.length ? 'account' : 'identity');
                 // Chrome asks for its permission while the owner sets up an agent on this computer.
                 if (resume) go('local');
                 return;
             }
             setState(next);
-            setSession(await automatic({ action: 'status' }));
+            setSession(await automatic({ action: 'status', agent: id as string }));
             go('home');
         })()
             .catch(() => setError('Cannot read the saved connection.'))
@@ -546,6 +598,13 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
         });
         go('confirm');
     }
+    /** An agent on this computer asks to connect. */
+    function answer(caller: LiveRequest) {
+        setId(caller.id);
+        setName(caller.requested);
+        setTaken(caller.connected);
+        reviewPermissions();
+    }
     // Wait for the agent to finish its setup, then show its request.
     const waiting = loaded && ['start', 'local'].includes(view) && !grant && hostReady();
     useEffect(() => {
@@ -553,15 +612,12 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
         async function look() {
-            const found = await findRequest().catch(() => undefined);
+            const found = await findRequests().catch((): LiveRequest[] => []);
             if (stopped) return;
-            if (found?.requested) {
-                setName(found.requested);
-                setTaken(found.connected);
-                // The owner may want to connect another one, so the first page only mentions it.
-                setCaller(found.requested);
-                if (view === 'local') reviewPermissions();
-            } else timer = setTimeout(look, LOOKUP_INTERVAL);
+            // The owner may want to connect another one, so the first page only mentions them.
+            setCallers(found);
+            if (found.length && view === 'local') answer(found[0]);
+            else timer = setTimeout(look, LOOKUP_INTERVAL);
         }
         look();
         return () => {
@@ -571,20 +627,20 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
     }, [waiting, view]);
 
     // Keep the inbox current and reconcile sent payments with the chain while the dialog is open.
-    const watching = Boolean(usable) && ['home', 'activity', 'receipt'].includes(view);
+    const watching = usable && ['home', 'activity', 'receipt'].includes(view) ? id : undefined;
     useEffect(() => {
         if (!watching) return undefined;
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
         async function tick() {
             try {
-                const background = await automatic({ action: 'status' });
+                const background = await automatic({ action: 'status', agent: watching as string });
                 const cloud = await askRelay({ action: 'status' }).catch((): RelayStatus => ({}));
-                let next = await callCompanion('status');
+                let next = await callCompanion(watching as string, 'status');
                 // The background does this itself while it pays automatically.
                 // eslint-disable-next-line no-await-in-loop
                 for (const order of background.active ? [] : next.orders.filter((o) => o.status === 'submitted'))
-                    next = (await settle(client, order).catch(() => undefined)) ?? next;
+                    next = (await settle(watching as string, client, order).catch(() => undefined)) ?? next;
                 if (stopped || paying.current) return;
                 setOffline('');
                 setSession(background);
@@ -642,26 +698,26 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
         go('limits');
     }
     const finished = ids.filter((i) => isComplete(i) && accounts.some((a) => a.address === i.payer));
-    function profileOf(id?: AgentId) {
-        if (!id?.token || !registry) return undefined;
-        return { token: id.token, contract: `<${registry.index},${registry.subindex}>`, owner: id.owner };
+    function profileOf(from?: AgentId) {
+        if (!from?.token || !registry) return undefined;
+        return { token: from.token, contract: `<${registry.index},${registry.subindex}>`, owner: from.owner };
     }
     /** The ID that the owner picked, or the newest finished one that names this account as its payer. */
     const nextId =
         finished.find((i) => i.key === chosen && i.payer === payer) ?? finished.find((i) => i.payer === payer);
-    function pickId(id: AgentId) {
-        choose(id.key);
-        setPayer(id.payer);
+    function pickId({ key, payer: from }: AgentId) {
+        choose(key);
+        setPayer(from);
     }
     /** Another account means new permissions, because the wallet counts the spending of each account on its own. */
-    function switchTo(id: AgentId) {
+    function switchTo(next: AgentId) {
         if (!grant) return;
         if (state?.orders.some((o) => ['approved', 'submitted'].includes(o.status)))
             throw new Error('A payment is not final yet. Try again in a moment.');
         edit();
-        setList(grant.rules.recipients?.filter((r) => r !== id.payer).join(', ') ?? '');
+        setList(grant.rules.recipients?.filter((r) => r !== next.payer).join(', ') ?? '');
         setName(grant.name);
-        pickId(id);
+        pickId(next);
         setTaken(true);
         setSwitching(true);
     }
@@ -669,7 +725,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
-    const usdcTokens = usdcAccounts ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
+    const usdcTokens = seed ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
     const addable = [...usdcTokens, ...(heldTokens ?? [])].filter((t) => !limits[t.id]);
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
@@ -718,41 +774,45 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                 return (
                     registry && (
                         <Identity
-                            accounts={accounts}
+                            accounts={all}
                             payer={usable ? grant.payer : undefined}
+                            suggested={payer}
                             registry={registry}
                             ids={ids}
                             change={setIds}
                             current={usable ? grant.agentId?.token : undefined}
-                            select={(id) => {
-                                if (usable) return;
-                                pickId(id);
+                            user={(i) => takenBy(i.payer)?.name}
+                            select={(i) => {
+                                if (usable || takenBy(i.payer)) return;
+                                pickId(i);
                                 // Remember it, because the owner often leaves the wallet before the agent asks.
-                                prefer(id.key).catch(() => undefined);
+                                prefer(i.key).catch(() => undefined);
                             }}
-                            next={(id) => {
+                            next={(i) => {
+                                if (takenBy(i.payer)) return undefined;
                                 if (!usable)
                                     return {
                                         text: 'Connect your agent',
                                         go: async () => {
                                             // The first one in the list is the one that a new agent gets.
-                                            await prefer(id.key);
+                                            await prefer(i.key);
                                             setIds(await loadIds(network.genesisHash));
-                                            pickId(id);
+                                            pickId(i);
                                             go('start');
                                         },
                                     };
-                                if (id.token === grant.agentId?.token) return undefined;
-                                if (!accounts.some((a) => a.address === id.payer)) return undefined;
-                                if (id.payer !== grant.payer)
-                                    return { text: `Use this ID for ${grant.name}`, go: () => switchTo(id) };
+                                if (i.token === grant.agentId?.token) return undefined;
+                                if (!all.some((a) => a.address === i.payer)) return undefined;
+                                const text = `Use this ID for ${grant.name}`;
+                                if (i.payer !== grant.payer) return { text, go: () => switchTo(i) };
                                 return {
-                                    text: `Use this ID for ${grant.name}`,
+                                    text,
                                     go: async () => {
                                         const { paused, ...profile } = grant;
                                         await send('configure', {
-                                            profile: { ...profile, agentId: profileOf(id) },
+                                            profile: { ...profile, agentId: profileOf(i) },
                                         });
+                                        await reload();
                                         go('home');
                                     },
                                 };
@@ -762,15 +822,56 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                         />
                     )
                 );
+            case 'gone':
+                return (
+                    connection && (
+                        <>
+                            <p>
+                                {connection.grant?.name} is connected, but it does not answer
+                                {isRemote(connection.id) ? '' : ' on this computer'}. It cannot pay anything now.
+                            </p>
+                            {offline && <p role="alert">{offline}</p>}
+                            {button('Try again', () => open(connection.id), true)}
+                            {!isRemote(connection.id) &&
+                                button('Connect it again', () =>
+                                    answer({
+                                        id: connection.id,
+                                        requested: connection.grant?.name ?? 'Agent',
+                                        connected: true,
+                                    })
+                                )}
+                            {!isRemote(connection.id) && jump('Setup instructions', 'local')}
+                            {button('Remove this agent', async () => {
+                                await forgetAgent(connection.id);
+                                open(others.length ? 'list' : 'new');
+                            })}
+                        </>
+                    )
+                );
+            case 'account':
+                return (
+                    <>
+                        <section className="aw-hero">
+                            <Robot />
+                            <h3>Each agent has its own account</h3>
+                            <p>
+                                So the money and the limits of one agent never mix with those of another, or with yours.
+                            </p>
+                        </section>
+                        <p>Create one more account first. Then open this page again and add the agent.</p>
+                        {button('Create an account', create, true)}
+                        {accounts.length > 0 && jump('Use an account that I have', 'identity')}
+                    </>
+                );
             case 'start':
                 return (
                     <>
-                        {caller && (
-                            <>
-                                <p role="status">{caller} on this computer wants to connect.</p>
-                                {button(`Review ${caller}`, reviewPermissions, true)}
-                            </>
-                        )}
+                        {callers.map((caller) => (
+                            <React.Fragment key={caller.id}>
+                                <p role="status">{caller.requested} on this computer wants to connect.</p>
+                                {button(`Review ${caller.requested}`, () => answer(caller), true)}
+                            </React.Fragment>
+                        ))}
                         <button type="button" className="aw-choice" disabled={busy} onClick={() => go('cloud')}>
                             <strong>In a browser tab or on a phone</strong>
                             <small>Claude or ChatGPT on the web. You install nothing else.</small>
@@ -888,14 +989,12 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                                 onChange={(e) => chooseMode(e.target.value === 'auto')}
                             >
                                 <option value="ask">Ask me every time</option>
-                                <option value="auto" disabled={accounts.length < 2}>
+                                <option value="auto" disabled={all.length < 2}>
                                     Pay automatically within the limits
                                 </option>
                             </select>
                         </label>
-                        {accounts.length < 2 && (
-                            <small>Automatic payments need a separate account for the agent.</small>
-                        )}
+                        {all.length < 2 && <small>Automatic payments need a separate account for the agent.</small>}
                         <label>
                             Asset
                             <select value={asset} onChange={(e) => setAsset(e.target.value)}>
@@ -1005,8 +1104,8 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                                     <select
                                         value={nextId?.key ?? ''}
                                         onChange={(e) => {
-                                            const id = finished.find((i) => i.key === e.target.value);
-                                            if (id) pickId(id);
+                                            const found = finished.find((i) => i.key === e.target.value);
+                                            if (found) pickId(found);
                                         }}
                                     >
                                         {!nextId && <option value="">None for this account</option>}
@@ -1068,7 +1167,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                                 </p>
                             )}
                             {!usable && !remote && taken && (
-                                <small>This replaces the permissions this computer has now.</small>
+                                <small>This replaces the permissions that {name} has now.</small>
                             )}
                             {rules.automatic && (
                                 <>
@@ -1092,35 +1191,62 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                             {button(
                                 usable || switching ? 'Save permissions' : 'Approve connection',
                                 async () => {
-                                    const joining = !usable && Boolean(relay.asking);
+                                    const joining = !grant && Boolean(relay.asking);
+                                    // A place of its own for each agent, so that nothing of another one is replaced.
+                                    const target = joining ? newRemote(await loadAgents()) : id;
+                                    const from = usable ? grant.payer : payer;
+                                    if (takenBy(from))
+                                        throw new Error(`${takenBy(from)?.name} already pays from this account.`);
                                     if (rules.automatic) await automatic({ action: 'verify', passcode });
                                     const { client: agent, epoch: fresh } =
-                                        usable && state ? state : await send('pair', {}, remote && viaRelay);
-                                    await send('configure', {
-                                        epoch: fresh,
-                                        profile: {
-                                            name: usable ? grant.name : name,
-                                            payer: usable ? grant.payer : payer,
-                                            network: network.genesisHash,
-                                            client: agent,
-                                            rules,
-                                            ...(agentId ? { agentId } : {}),
-                                            ...(usdcAccounts ? usedAccounts(rules, usdcAccounts) : {}),
+                                        usable && state ? state : await send('pair', {}, target);
+                                    if (paysUsdc(rules) && !seed)
+                                        throw new Error('The wallet is not ready. Try again in a moment.');
+                                    await send(
+                                        'configure',
+                                        {
+                                            epoch: fresh,
+                                            profile: {
+                                                name: usable ? grant.name : name,
+                                                payer: from,
+                                                network: network.genesisHash,
+                                                client: agent,
+                                                rules,
+                                                ...(agentId ? { agentId } : {}),
+                                                // Accounts of this agent alone, from the same recovery phrase.
+                                                ...(paysUsdc(rules) && seed
+                                                    ? usedAccounts(rules, await agentAccounts(seed, from))
+                                                    : {}),
+                                            },
                                         },
-                                    });
+                                        target
+                                    );
                                     if (joining)
                                         try {
-                                            setRelay(await askRelay({ action: 'connect', expires: rules.expires }));
+                                            setRelay(
+                                                await askRelay({
+                                                    action: 'connect',
+                                                    agent: target as string,
+                                                    expires: rules.expires,
+                                                })
+                                            );
                                         } catch (e) {
                                             // The app got no access, so nothing stays connected.
-                                            await send('revoke').catch(() => undefined);
+                                            await callCompanion(target as string, 'status')
+                                                .then((s) => send('revoke', { epoch: s.epoch }, target))
+                                                .catch(() => undefined);
                                             setState(undefined);
                                             setRelay({});
                                             go('cloud');
                                             throw e;
                                         }
+                                    setId(target);
+                                    await reload();
                                     go('home');
-                                    if (rules.automatic) setSession(await automatic({ action: 'start', passcode }));
+                                    if (rules.automatic)
+                                        setSession(
+                                            await automatic({ action: 'start', agent: target as string, passcode })
+                                        );
                                 },
                                 true,
                                 rules.automatic && !passcode
@@ -1153,7 +1279,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                             {button(
                                 `Use it on ${isMainnet ? 'Mainnet' : 'Testnet'}`,
                                 () => {
-                                    if (relay.connected) {
+                                    if (link) {
                                         // Keep the recipients that the owner named before.
                                         edit();
                                         setName(grant?.name ?? '');
@@ -1179,7 +1305,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                             <code>{grant.payer}</code>
                         </section>
                         {offline && <p role="alert">{offline} Trying again.</p>}
-                        {relay.connected?.ended && (
+                        {link?.ended && (
                             <p role="alert">
                                 The relay has ended this connection. Revoke access here, then connect your agent again.
                             </p>
@@ -1217,9 +1343,9 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                                     )
                                 );
                             })}
-                            {relay.connected && !relay.connected.ended && (
-                                <Row title={`Through ${new URL(relay.connected.url).host}`}>
-                                    {relay.connected.online ? 'Connected' : 'Connecting…'}
+                            {link && !link.ended && (
+                                <Row title={`Through ${new URL(link.url).host}`}>
+                                    {link.online ? 'Connected' : 'Connecting…'}
                                 </Row>
                             )}
                             <Row title="Agent ID">
@@ -1259,6 +1385,9 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                             {source && !isLow && button('Add funds', () => fund(source, grant.payer))}
                             {!remote && jump('Setup instructions', 'local')}
                             {jump('Revoke access', 'revoke')}
+                            {others.length
+                                ? button('All agents', () => open('list'))
+                                : button('Add another agent', () => open('new'))}
                         </div>
                         {grant.paused
                             ? button(
@@ -1288,7 +1417,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                             {button(
                                 'Turn on',
                                 async () => {
-                                    setSession(await automatic({ action: 'start', passcode }));
+                                    setSession(await automatic({ action: 'start', agent: id as string, passcode }));
                                     go('home');
                                 },
                                 true,
@@ -1373,7 +1502,7 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                                 <>
                                     <p>The wallet closed before this payment was signed. Nothing was sent.</p>
                                     {button('Release the reserved amount', async () => {
-                                        const next = await exclusive(() => release(selected));
+                                        const next = await exclusive(() => release(id as string, selected));
                                         setState(next);
                                         const order = next.orders.find((o) => o.id === selected.id);
                                         if (order) show(order);
@@ -1401,20 +1530,14 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
                 return (
                     <>
                         <p>
-                            Disconnect the agent. It cannot ask for payments until you approve it again. Spending
-                            history stays on this computer. Payments already sent cannot be recalled.
+                            Disconnect {grant?.name ?? 'the agent'}. It cannot ask for payments until you approve it
+                            again. Spending history stays on this computer. Payments already sent cannot be recalled.
                         </p>
                         {button(
                             'Revoke connection',
                             async () => {
                                 await send('revoke');
-                                setState(undefined);
-                                setRelay({});
-                                setLimits({ CCD: starter });
-                                setAnyone(true);
-                                setList('');
-                                setCopied('');
-                                go('start');
+                                open(others.length ? 'list' : 'new');
                             },
                             true
                         )}
@@ -1426,7 +1549,8 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
         }
     }
     let fallback: View = 'start';
-    if (usable) fallback = 'home';
+    if (connection && !grant) fallback = 'gone';
+    else if (usable) fallback = 'home';
     else if (view === 'limits') fallback = rules ? 'confirm' : 'start';
     else if (grant) fallback = 'home';
     const shut = () => {
@@ -1452,12 +1576,182 @@ export default function LiveAgent({ accounts, close, resume, review, create, fun
             {outdated && <p role="alert">{reloadHint}</p>}
             {loaded ? body() : <p role="status">Loading…</p>}
             {error && !(outdated && error === reloadHint) && <p role="alert">{error}</p>}
-            {loaded && view !== fallback && view !== 'confirm' && (view !== 'identity' || usable) && (
+            {loaded && !shown && agents.length > 0 && ['start', 'identity', 'account'].includes(view) && (
+                <button className="aw-return" type="button" disabled={busy} onClick={() => open('list')}>
+                    {agents.length > 1 ? 'Back to your agents' : `Back to ${agents[0].grant?.name}`}
+                </button>
+            )}
+            {loaded && !['confirm', 'account', fallback].includes(view) && (view !== 'identity' || usable) && (
                 <button className="aw-return" type="button" disabled={busy} onClick={() => go(fallback)}>
                     {fallback === 'home' ? 'Return to dashboard' : 'Back'}
                 </button>
             )}
         </dialog>,
         document.body
+    );
+}
+
+type ListProps = Props & { agents: Connection[]; open: AgentProps['open'] };
+/** Every agent with its state. Each one has its own page behind it. */
+function AgentList({ agents, accounts, close, open }: ListProps) {
+    const network = useAtomValue(networkConfigurationAtom);
+    const [states, setStates] = useState<Record<string, { state?: LiveState; session?: AutomaticState }>>({});
+    const [passcode, setPasscode] = useState('');
+    const [round, setRound] = useState(0);
+    const { busy, error, guarded } = useGuard(() => undefined);
+    const dialog = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const node = dialog.current;
+        node?.showModal();
+        return () => node?.close();
+    }, []);
+    useEffect(() => {
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout>;
+        async function look() {
+            const found = await Promise.all(
+                agents.map(async ({ id }) => [
+                    id,
+                    {
+                        state:
+                            isRemote(id) || hostReady()
+                                ? await callCompanion(id, 'status').catch(() => undefined)
+                                : undefined,
+                        session: await automatic({ action: 'status', agent: id }).catch(() => undefined),
+                    },
+                ])
+            );
+            if (stopped) return;
+            setStates(Object.fromEntries(found));
+            timer = setTimeout(look, REFRESH_INTERVAL);
+        }
+        look();
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+        };
+    }, [agents, round]);
+    const isHere = ({ grant }: Connection) =>
+        grant?.network === network.genesisHash && accounts.some((a) => a.address === grant.payer);
+    const isActive = (grant?: LiveGrant | null) =>
+        Boolean(grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now()));
+    function text(agent: Connection) {
+        if (!states[agent.id]) return 'Checking…';
+        const { state, session } = states[agent.id];
+        if (!state?.grant) return 'No answer';
+        const pending = state.orders.find((o) => o.status === 'pending');
+        if (!isHere(agent)) return 'On another network';
+        if (!isActive(state.grant)) return 'Paused';
+        if (session?.active) return 'Pays automatically';
+        if (pending) return `Asks for ${amountText(pending)}`;
+        return state.grant.rules.automatic ? 'Automatic payments are off' : 'You approve each payment';
+    }
+    const off = agents.filter((agent) => {
+        const { state, session } = states[agent.id] ?? {};
+        return isHere(agent) && isActive(state?.grant) && state?.grant?.rules.automatic && !session?.active;
+    });
+    return createPortal(
+        <dialog
+            className="aw"
+            aria-labelledby="aw-heading"
+            ref={dialog}
+            onCancel={(e) => {
+                e.preventDefault();
+                close();
+            }}
+        >
+            <div className="aw-top">
+                <span>AGENT WALLET · {network.genesisHash === mainnet.genesisHash ? 'MAINNET' : 'TESTNET'}</span>
+                <button type="button" aria-label="Close agent wallet" onClick={close}>
+                    ×
+                </button>
+            </div>
+            <h2 id="aw-heading">{views.agents}</h2>
+            {agents.map((agent) => (
+                <button type="button" className="aw-choice" key={agent.id} onClick={() => open(agent.id)}>
+                    <strong>{agent.grant?.name}</strong>
+                    <small>{text(agent)}</small>
+                    <small>Pays from {short(agent.grant?.payer ?? '')}</small>
+                </button>
+            ))}
+            {off.length > 0 && (
+                <>
+                    <label>
+                        Wallet passcode
+                        <input
+                            type="password"
+                            autoComplete="off"
+                            value={passcode}
+                            onChange={(e) => setPasscode(e.target.value)}
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        className="aw-primary"
+                        disabled={busy || !passcode}
+                        onClick={() =>
+                            guarded(async () => {
+                                // One after the other, because each one has to open the recovery phrase.
+                                // eslint-disable-next-line no-await-in-loop
+                                for (const { id } of off) await automatic({ action: 'start', agent: id, passcode });
+                                setPasscode('');
+                                setRound((n) => n + 1);
+                            })
+                        }
+                    >
+                        Turn on automatic payments for {off.map(({ grant }) => grant?.name).join(' and ')}
+                    </button>
+                </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <small>Each agent has its own account, limits and history.</small>
+            <button type="button" disabled={busy} onClick={() => open('new')}>
+                Add another agent
+            </button>
+        </dialog>,
+        document.body
+    );
+}
+
+/** One agent opens at once. With several ones the owner chooses. */
+export default function AgentPages(props: Props) {
+    const { resume } = props;
+    const [agents, setAgents] = useState<Connection[]>();
+    const [place, setPlace] = useState({ to: '', visit: 0 });
+    // A connection without permissions was never finished.
+    const reload = useCallback(async () => {
+        const connected = (await loadAgents()).filter(({ grant }) => grant);
+        setAgents(connected);
+        return connected;
+    }, []);
+    const open = useCallback(async (to: string) => {
+        const connected = await reload();
+        // A list of one agent is that agent.
+        const [only, second] = connected;
+        const next = to === 'list' && only && !second ? only.id : to;
+        setPlace(({ visit }) => ({ to: next, visit: visit + 1 }));
+    }, []);
+    useEffect(() => {
+        (async () => {
+            const connected = await reload();
+            const { asking } = await askRelay({ action: 'status' }).catch((): RelayStatus => ({}));
+            if (resume || asking || !connected.length) await open('new');
+            else await open('list');
+        })();
+    }, []);
+    if (!agents || !place.to) return null;
+    if (place.to === 'list') return <AgentList {...props} agents={agents} open={open} />;
+    return (
+        <LiveAgent
+            {...props}
+            key={place.visit}
+            resume={resume && place.visit === 1}
+            agent={place.to === 'new' ? undefined : place.to}
+            agents={agents}
+            reload={async () => {
+                await reload();
+            }}
+            open={open}
+        />
     );
 }

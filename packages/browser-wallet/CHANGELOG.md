@@ -2,6 +2,20 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.6.0
+
+### Added
+
+-   Several agents in one wallet, on this computer and on the web, up to eight. Each one has its own account, limits, history, Agent ID and connection. They can pay at the same time, and pausing or revoking one leaves the others alone.
+-   A list of your agents that shows what each one does and which one waits for you. One passcode turns automatic payments on again for all of them.
+-   Each agent has its own USDC account, with a tab of its own on the USDC pages.
+
+### Changed
+
+-   The wallet refuses two agents that pay from the same account on the same network.
+-   The commands of the companion take the name of the agent, for example `wait codex`. An agent that is connected already keeps working, with its limits, history and USDC account.
+-   Choosing an Agent ID of another agent, or removing an agent that does not answer any more, no longer ends in a connection that cannot be used.
+
 ## 0.5.2
 
 -   The overview shows how much USDC you hold on each network.

@@ -171,7 +171,7 @@ const USDC_REFRESH = 20000;
 /** What the owner holds on one network. The account is the one that the page of this token opens with. */
 function UsdcBalance({ network, seed }: { network: UsdcNetwork; seed?: string }) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
-    const address = useMemo(() => seed && deriveAccount(network, seed, 'owner').address, [network, seed]);
+    const address = useMemo(() => seed && deriveAccount(network, seed).address, [network, seed]);
     const [held, setHeld] = useState<bigint>();
     const [failed, setFailed] = useState(false);
     useEffect(() => {

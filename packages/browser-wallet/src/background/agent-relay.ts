@@ -1,4 +1,5 @@
-// Lets an agent outside this computer ask for payments, through a relay that the owner chose.
+// Lets agents outside this computer ask for payments, through a relay that the owner chose. Every agent has a key, a
+// connection, a request list, limits and a history of its own.
 // The relay only passes messages on. The request list, the limits and the history are kept here, and no message
 // from the relay can approve, sign or change anything: it can only use the four functions that every agent has.
 // A relay that was taken over could ask for payments of its own. So the owner sees the recipient and the amount of each
@@ -9,7 +10,14 @@ import { ExtensionMessageHandler } from '@messaging';
 import { GRPCTIMEOUT } from '@shared/constants/networkConfiguration';
 import { storedCurrentNetwork } from '@shared/storage/access';
 import { logError } from '@shared/utils/log-helpers';
-import { callCompanion, isRemote, LiveOrder, settle, Transport } from '@popup/popupX/pages/AgentWallet/live';
+import {
+    callCompanion,
+    isRemote,
+    LiveOrder,
+    loadAgents,
+    settle,
+    Transport,
+} from '@popup/popupX/pages/AgentWallet/live';
 import {
     parseCode,
     parseRelay,
@@ -21,8 +29,11 @@ import {
 import { service } from '../../agent-companion/live-service.cjs';
 import { forgetPasscode, paysAutomatically, setRelayTransport, stop } from './agent-wallet';
 
-const saved = 'agentWalletRelayV1';
-const journal = 'agentWalletRelayJournalV1';
+/** The only agent of earlier versions keeps its places in the storage. */
+const placeOf = (key: string, agent: string) => (agent === 'main' ? key : `${key}:${agent}`);
+const saved = (agent: string) => placeOf('agentWalletRelayV1', agent);
+const journal = (agent: string) => placeOf('agentWalletRelayJournalV1', agent);
+const idOf = (agent: string) => `relay:${agent}`;
 const alarm = 'agentWalletRelay';
 /** Chrome stops a worker after 30 seconds without messages. */
 const PING_INTERVAL = 20000;
@@ -36,24 +47,47 @@ const agentOps = ['get_budget', 'propose_payment', 'pay_x402', 'payment_status',
 
 type Remote = RelayApp & { secret: string; ended?: boolean };
 type Request = { role: 'agent' | 'wallet'; op: string; args: Record<string, unknown>; auth?: string };
+type Message = Parameters<Transport>[0];
 type Journal = { orders: Record<string, LiveOrder> };
 const codeOf = (e: unknown) => (e instanceof Error && /^[a-z_]{1,48}$/.test(e.message) ? e.message : 'wallet_error');
 
 // --- The policy of the companion, with the storage of the extension in place of its file ---
 
-let open: LiveOrder[] = [];
-let badge = '';
-function showBadge() {
-    const waiting = open.filter((o) => o.expires > Date.now()).length;
-    const count = waiting ? String(waiting) : '';
-    const next = paysAutomatically() ? 'AUTO' : count;
-    if (next !== badge) chrome.action.setBadgeText({ text: next });
-    badge = next;
+type Engine = (request: Request) => Promise<unknown>;
+type Link = {
+    online: boolean;
+    request: (type: string, content?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    close: () => void;
+};
+/** What this worker holds for one agent. */
+type Channel = {
+    agent: string;
+    open: LiveOrder[];
+    engine?: Promise<Engine>;
+    queue: Promise<unknown>;
+    current?: { secret: string; link?: Link };
+    wait: number;
+};
+const channels = new Map<string, Channel>();
+function channelOf(agent: string) {
+    if (!/^[a-z0-9]{1,16}$/.test(agent)) throw new Error('unknown_agent');
+    const found = channels.get(agent);
+    if (found) return found;
+    const channel: Channel = { agent, open: [], queue: Promise.resolve(), wait: 1000 };
+    channels.set(agent, channel);
+    return channel;
 }
 
-let engine: Promise<(request: Request) => Promise<unknown>> | undefined;
-async function openEngine() {
-    const state = (await chrome.storage.local.get(journal))[journal] as Journal | undefined;
+function showBadge() {
+    const orders = Array.from(channels.values()).flatMap(({ open }) => open);
+    const waiting = orders.filter((o) => o.expires > Date.now()).length;
+    const count = waiting ? String(waiting) : '';
+    chrome.action.setBadgeText({ text: paysAutomatically() ? 'AUTO' : count });
+}
+
+async function openEngine(channel: Channel): Promise<Engine> {
+    const place = journal(channel.agent);
+    const state = (await chrome.storage.local.get(place))[place] as Journal | undefined;
     let unsaved: Journal | undefined;
     const { dispatch } = service({
         client: 'relay',
@@ -67,32 +101,33 @@ async function openEngine() {
         if (!unsaved) return;
         const next = unsaved;
         unsaved = undefined;
-        await chrome.storage.local.set({ [journal]: next });
-        open = Object.values(next.orders).filter((o) => o.status === 'pending');
+        await chrome.storage.local.set({ [place]: next });
+        Object.assign(channel, { open: Object.values(next.orders).filter((o) => o.status === 'pending') });
         showBadge();
     };
-    return (request: Request) => dispatch(request).finally(store);
+    return (request) => dispatch(request).finally(store);
 }
-let queue: Promise<unknown> = Promise.resolve();
-/** One request at a time. Nobody gets an answer before it is stored. */
-function ask(request: Request): Promise<unknown> {
-    const next = queue.then(async () => {
-        engine ??= openEngine();
+/** One request of an agent at a time. Nobody gets an answer before it is stored. */
+function ask(channel: Channel, request: Request): Promise<unknown> {
+    const box = channel;
+    const next = box.queue.then(async () => {
+        box.engine ??= openEngine(box);
         try {
             return await (
-                await engine
+                await box.engine
             )(request);
         } catch (e) {
             // After a storage error the memory is ahead of the disk. Read it again.
-            if (codeOf(e) === 'wallet_error') engine = undefined;
+            if (codeOf(e) === 'wallet_error') box.engine = undefined;
             throw e;
         }
     });
-    queue = next.catch(() => undefined);
+    box.queue = next.catch(() => undefined);
     return next;
 }
 
-const fromOwner = ({ op, args, auth }: Parameters<Transport>[0]) => ask({ role: 'wallet', op, args, auth });
+const fromOwner = async ({ op, args, auth, agent = '' }: Message) =>
+    ask(channelOf(agent), { role: 'wallet', op, args, auth });
 const direct: Transport = (message) =>
     fromOwner(message).then(
         (result) => ({ result }),
@@ -101,12 +136,12 @@ const direct: Transport = (message) =>
 setRelayTransport(direct);
 
 /** The owner may have closed the wallet before the payment was final. Look it up when the agent asks. */
-async function reconcile(id: unknown) {
-    const order = (await callCompanion('status', {}, direct)).orders.find((o) => o.id === id);
+async function reconcile(agent: string, id: unknown) {
+    const order = (await callCompanion(idOf(agent), 'status', {}, direct)).orders.find((o) => o.id === id);
     const network = await storedCurrentNetwork.get();
     if (order?.status !== 'submitted' || network?.genesisHash !== order.network) return;
     const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
-    await settle(client, order, direct);
+    await settle(idOf(agent), client, order, direct);
 }
 const within = (task: Promise<unknown>, time: number) =>
     Promise.race([
@@ -116,25 +151,20 @@ const within = (task: Promise<unknown>, time: number) =>
         }),
     ]);
 
-async function fromAgent(op: unknown, args: unknown) {
+async function fromAgent(channel: Channel, op: unknown, args: unknown) {
     if (typeof op !== 'string' || !agentOps.includes(op)) throw new Error('unknown_method');
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('invalid_input');
     const input = args as Record<string, unknown>;
     if (op === 'payment_status')
         await within(
-            reconcile(input.id).catch(() => undefined),
+            reconcile(channel.agent, input.id).catch(() => undefined),
             SETTLE_TIMEOUT
         );
-    return ask({ role: 'agent', op, args: input });
+    return ask(channel, { role: 'agent', op, args: input });
 }
 
 // --- The connection to the relay ---
 
-type Link = {
-    online: boolean;
-    request: (type: string, content?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    close: () => void;
-};
 const failures: Record<string, string> = {
     unknown_code: 'The relay does not know this code. Check it, or start again in your agent app for a new one.',
     too_many_requests: 'Too many tries. Wait a few minutes and start again in your agent app.',
@@ -157,7 +187,8 @@ async function prove(origin: string, nonce: unknown, secret: string, known: bool
 /** Resolves when the relay accepted the key. `closed` tells whether the relay said that it does not know it. */
 function connect(
     { url, secret }: Pick<Remote, 'url' | 'secret'>,
-    isOpen: () => boolean,
+    /** The agent that this connection belongs to, as soon as the owner approved it. */
+    owner: () => Channel | undefined,
     closed: (ended: boolean) => void
 ): Promise<Link> {
     return new Promise((resolve, reject) => {
@@ -212,7 +243,7 @@ function connect(
                 const message = JSON.parse(data);
                 switch (message.type) {
                     case 'challenge':
-                        say(await prove(url, message.nonce, secret, isOpen()));
+                        say(await prove(url, message.nonce, secret, Boolean(owner())));
                         break;
                     case 'ready':
                         link.online = true;
@@ -225,12 +256,13 @@ function connect(
                         ended = true;
                         socket.close();
                         break;
-                    case 'call':
+                    case 'call': {
+                        const channel = owner();
                         say({
                             type: 'answer',
                             id: message.id,
-                            ...(await (isOpen()
-                                ? fromAgent(message.op, message.args)
+                            ...(await (channel
+                                ? fromAgent(channel, message.op, message.args)
                                 : Promise.reject(new Error('not_paired'))
                             ).then(
                                 (result) => ({ result }),
@@ -238,6 +270,7 @@ function connect(
                             )),
                         });
                         break;
+                    }
                     default:
                 }
             } catch {
@@ -247,31 +280,40 @@ function connect(
     });
 }
 
-const readRemote = async (): Promise<Remote | undefined> => (await chrome.storage.local.get(saved))[saved];
-const writeRemote = (remote: Remote) => chrome.storage.local.set({ [saved]: remote });
+const readRemote = async (agent: string): Promise<Remote | undefined> =>
+    (await chrome.storage.local.get(saved(agent)))[saved(agent)];
+const writeRemote = (agent: string, remote: Remote) => chrome.storage.local.set({ [saved(agent)]: remote });
+const ownerOf = (secret: string) => Array.from(channels.values()).find(({ current }) => current?.secret === secret);
 
-/** `asking` until the owner selects Connect. Then the same connection goes on as `current`. */
+/** Until the owner selects Connect. Then the same connection goes on as `current` of its agent. */
 let asking: (Remote & { link: Link }) | undefined;
-let current: { secret: string; link?: Link } | undefined;
-let wait = 1000;
 
-async function resume() {
-    if (current) return;
-    const remote = await readRemote();
-    if (!remote || remote.ended || current) return;
+const remoteAgents = async () =>
+    (await loadAgents()).filter(({ id }) => isRemote(id)).map(({ id }) => id.slice('relay:'.length));
+/** Chrome wakes this worker up as long as one agent is connected. */
+const keepAlarm = () =>
+    Array.from(channels.values()).some(({ current }) => current)
+        ? chrome.alarms.create(alarm, { periodInMinutes: 1 })
+        : chrome.alarms.clear(alarm);
+
+async function resume(agent: string) {
+    const channel = channelOf(agent);
+    if (channel.current) return;
+    const remote = await readRemote(agent);
+    if (!remote || remote.ended || channel.current) return;
     const mine: { secret: string; link?: Link } = { secret: remote.secret };
-    current = mine;
-    await chrome.alarms.create(alarm, { periodInMinutes: 1 });
+    channel.current = mine;
+    await keepAlarm();
     try {
         mine.link = await connect(
             remote,
-            () => current === mine,
+            () => (channel.current === mine ? channel : undefined),
             // eslint-disable-next-line @typescript-eslint/no-use-before-define
             (ended) => lost(remote.secret, ended)
         );
-        wait = 1000;
+        channel.wait = 1000;
         // The owner may have moved the end date while the relay was away.
-        const { grant } = await callCompanion('status', {}, direct);
+        const { grant } = await callCompanion(idOf(agent), 'status', {}, direct);
         if (grant) await mine.link.request('renew', { expires: grant.rules.expires });
     } catch {
         // `lost` tries again.
@@ -279,26 +321,30 @@ async function resume() {
 }
 async function lost(secret: string, ended: boolean) {
     if (asking?.secret === secret) asking = undefined;
-    if (current?.secret !== secret) return;
-    current = undefined;
-    const remote = await readRemote();
+    const channel = ownerOf(secret);
+    if (!channel) return;
+    const { agent } = channel;
+    channel.current = undefined;
+    const remote = await readRemote(agent);
     if (remote?.secret !== secret) return;
     if (ended) {
         // Nobody can ask any more, so do not keep the key of the agent account.
-        if (await isRemote()) stop('The relay has ended this connection.');
-        await writeRemote({ ...remote, ended });
-        await chrome.alarms.clear(alarm);
+        stop(idOf(agent), 'The relay has ended this connection.');
+        await writeRemote(agent, { ...remote, ended });
+        await keepAlarm();
         return;
     }
-    setTimeout(() => resume().catch(logError), wait * (1 + Math.random()));
-    wait = Math.min(wait * 2, LONGEST_WAIT);
+    setTimeout(() => resume(agent).catch(logError), channel.wait * (1 + Math.random()));
+    channel.wait = Math.min(channel.wait * 2, LONGEST_WAIT);
 }
+const resumeAll = async () => Promise.all((await remoteAgents()).map(resume));
 
-async function forgetRemote() {
-    const link = current?.link;
-    current = undefined;
-    await chrome.storage.local.remove(saved);
-    await chrome.alarms.clear(alarm);
+async function forgetRemote(agent: string) {
+    const channel = channelOf(agent);
+    const link = channel.current?.link;
+    channel.current = undefined;
+    await chrome.storage.local.remove(saved(agent));
+    await keepAlarm();
     // The wallet already refuses the agent, whatever the relay does with this.
     await link?.request('disconnect').catch(() => undefined);
     link?.close();
@@ -318,7 +364,7 @@ async function pair(address: string, text: string) {
     const secret = ed.utils.bytesToHex(ed.utils.randomPrivateKey());
     const link = await connect(
         { url, secret },
-        () => current?.secret === secret,
+        () => ownerOf(secret),
         (ended) => lost(secret, ended)
     );
     try {
@@ -332,54 +378,59 @@ async function pair(address: string, text: string) {
 }
 
 /** The owner approved the permissions. Only now does the agent app get access. */
-async function accept(expires: number) {
+async function accept(id: string, expires: number) {
     if (!asking) throw new Error('The code has expired. Start again in your agent app.');
+    const agent = isRemote(id) ? id.slice('relay:'.length) : '';
+    const channel = channelOf(agent);
+    if (channel.current) throw new Error('Another agent is connected here already.');
     const { link, ...remote } = asking;
     asking = undefined;
-    await writeRemote(remote);
-    current = { secret: remote.secret, link };
-    await chrome.alarms.create(alarm, { periodInMinutes: 1 });
+    await writeRemote(agent, remote);
+    channel.current = { secret: remote.secret, link };
+    await keepAlarm();
     try {
         await link.request('approve', { expires });
     } catch (e) {
-        await forgetRemote();
+        await forgetRemote(agent);
         throw e;
     }
 }
 
-async function call(message: Parameters<Transport>[0]) {
+async function call(message: Message) {
     const result = await fromOwner(message);
-    if (message.op === 'revoke') await forgetRemote();
+    const channel = channelOf(message.agent ?? '');
+    if (message.op === 'revoke') await forgetRemote(channel.agent);
     // The relay ends the access of the app on the same day as the wallet.
     if (message.op === 'configure')
-        current?.link
+        channel.current?.link
             ?.request('renew', { expires: (message.args.profile as { rules: { expires: number } }).rules.expires })
             .catch(logError);
     return result;
 }
 
 async function status(): Promise<RelayStatus> {
-    const remote = await readRemote();
     const app = ({ url, host }: RelayApp) => ({ url, host });
+    const connected = await Promise.all(
+        (
+            await remoteAgents()
+        ).map(async (agent) => {
+            const remote = await readRemote(agent);
+            if (!remote) return [];
+            const online = Boolean(channelOf(agent).current?.link?.online);
+            return [[idOf(agent), { ...app(remote), online, ended: Boolean(remote.ended) }]];
+        })
+    );
     return {
         version: relayVersion,
         ...(asking ? { asking: app(asking) } : {}),
-        ...(remote
-            ? {
-                  connected: {
-                      ...app(remote),
-                      online: Boolean(current?.link?.online),
-                      ended: Boolean(remote.ended),
-                  },
-              }
-            : {}),
+        connected: Object.fromEntries(connected.flat()),
     };
 }
 
 chrome.alarms.onAlarm.addListener(({ name }) => {
-    if (name === alarm) resume().catch(logError);
+    if (name === alarm) resumeAll().catch(logError);
 });
-resume().catch(logError);
+resumeAll().catch(logError);
 
 const agentRelayHandler: ExtensionMessageHandler = (msg, _sender, respond) => {
     const request = msg.payload as RelayRequest;
@@ -392,7 +443,7 @@ const agentRelayHandler: ExtensionMessageHandler = (msg, _sender, respond) => {
     }
     (async () => {
         if (request.action === 'pair') await pair(request.url, request.code);
-        if (request.action === 'connect') await accept(request.expires);
+        if (request.action === 'connect') await accept(request.agent, request.expires);
         if (request.action === 'cancel') await cancel();
         return status();
     })().then(

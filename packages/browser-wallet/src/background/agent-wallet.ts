@@ -1,6 +1,6 @@
-// Pays the requests of a connected agent without a click, within the limits that the owner approved.
-// The key of the agent account lives only in the memory of this worker. It is gone when the owner pauses,
-// revokes or edits the permissions, switches the network, or closes the browser.
+// Pays the requests of connected agents without a click, within the limits that the owner approved.
+// Every agent has a session of its own. The key of its account lives only in the memory of this worker. It is gone when
+// the owner pauses, revokes or edits the permissions, switches the network, or closes the browser.
 import {
     AccountAddress,
     AccountTransaction,
@@ -65,6 +65,7 @@ const FORGET_PASSCODE_AFTER = 30000;
 const SPACING = 60000;
 
 type Session = {
+    agent: string;
     key: string;
     /** The accounts that pay USDC, if the owner set a limit for USDC. */
     usdc?: AgentAccounts;
@@ -73,17 +74,19 @@ type Session = {
     client: ConcordiumGRPCWebClient;
     transport: Transport;
     close: () => void;
+    sentAt: number;
 };
-let session: Session | undefined;
-let ended: string | undefined;
-let sentAt = 0;
+const sessions = new Map<string, Session>();
+const ended = new Map<string, string>();
+const isCurrent = (s: Session) => sessions.get(s.agent) === s;
 /** For an agent that comes through a relay, this worker itself holds the request list. */
 let relayTransport: Transport | undefined;
 export const setRelayTransport = (transport: Transport) => {
     relayTransport = transport;
 };
 /** While it is on, the badge of the wallet icon says so. */
-export const paysAutomatically = () => Boolean(session);
+export const paysAutomatically = () => sessions.size > 0;
+const showBadge = () => chrome.action.setBadgeText({ text: paysAutomatically() ? 'AUTO' : '' });
 
 /** An open port keeps this worker alive and avoids a new process for every question. */
 function createTransport() {
@@ -132,11 +135,12 @@ function createTransport() {
     return { transport, close };
 }
 
-export function stop(reason?: string) {
-    session?.close();
-    session = undefined;
-    ended = reason;
-    chrome.action.setBadgeText({ text: '' });
+export function stop(agent: string, reason?: string) {
+    sessions.get(agent)?.close();
+    sessions.delete(agent);
+    if (reason) ended.set(agent, reason);
+    else ended.delete(agent);
+    showBadge();
 }
 
 type ContextQuery = { getContexts?: (filter: { contextTypes: string[] }) => Promise<unknown[]> };
@@ -184,9 +188,9 @@ async function signingKey(seed: string, grant: LiveGrant) {
 
 /** The same steps as a click on Pay: check, reserve, sign, record the hash, send. */
 async function pay(s: Session, order: LiveOrder) {
-    const { client, grant, epoch, transport } = s;
+    const { agent, client, grant, epoch, transport } = s;
     const id = { epoch, id: order.id };
-    const refuse = (reason?: string) => callCompanion('decline', { ...id, reason }, transport);
+    const refuse = (reason?: string) => callCompanion(agent, 'decline', { ...id, reason }, transport);
     const { type, payload } = paymentTransaction(order);
     const sender = AccountAddress.fromBase58(grant.payer);
     const fee = await networkFee(client, order);
@@ -200,7 +204,7 @@ async function pay(s: Session, order: LiveOrder) {
         return;
     }
     try {
-        await callCompanion('claim', { ...id, fee: fee.microCcdAmount.toString() }, transport);
+        await callCompanion(agent, 'claim', { ...id, fee: fee.microCcdAmount.toString() }, transport);
     } catch (e) {
         // Nothing was signed.
         await forget(order.id);
@@ -209,7 +213,7 @@ async function pay(s: Session, order: LiveOrder) {
             return;
         }
         // The companion may have reserved it before the reply was lost.
-        await release(order, transport).catch(() => undefined);
+        await release(agent, order, transport).catch(() => undefined);
         throw e;
     }
     let recorded = false;
@@ -217,26 +221,26 @@ async function pay(s: Session, order: LiveOrder) {
         const transaction = { type, payload, header: { expiry: getDefaultExpiry(), sender, nonce } };
         await sendTransaction(client, transaction as AccountTransaction, s.key, async (hash, date) => {
             const expiry = date.getTime();
-            if (session !== s) throw new Error('Stopped.');
-            await callCompanion('signed', { ...id, hash, expiry }, transport);
+            if (!isCurrent(s)) throw new Error('Stopped.');
+            await callCompanion(agent, 'signed', { ...id, hash, expiry }, transport);
             await markSent(order.id, hash, expiry);
             // The last moment at which a pause can stop it.
-            if (session !== s) throw new Error('Stopped.');
+            if (!isCurrent(s)) throw new Error('Stopped.');
             recorded = true;
-            sentAt = Date.now();
+            Object.assign(s, { sentAt: Date.now() });
         });
     } catch (e) {
         logError(e);
         // After the hash is recorded the node may have accepted it, so only the chain decides. Never send again.
-        if (!recorded) await release(order, transport).catch(logError);
+        if (!recorded) await release(agent, order, transport).catch(logError);
     }
 }
 
 /** Sign one USDC payment for the agent. Handing it out is the payment, so it is recorded here before that. */
 async function payUsdc(s: Session, order: LiveOrder) {
-    const { grant, epoch, transport, usdc } = s;
+    const { agent, grant, epoch, transport, usdc } = s;
     const id = { epoch, id: order.id };
-    const refuse = (reason?: string) => callCompanion('decline', { ...id, reason }, transport);
+    const refuse = (reason?: string) => callCompanion(agent, 'decline', { ...id, reason }, transport);
     if (!usdc) throw new AgentError('unapproved', 'The account of the agent for USDC is not in this wallet.');
     let sign;
     try {
@@ -248,52 +252,53 @@ async function payUsdc(s: Session, order: LiveOrder) {
         return;
     }
     try {
-        await callCompanion('claim', { ...id, fee: '0' }, transport);
+        await callCompanion(agent, 'claim', { ...id, fee: '0' }, transport);
     } catch (e) {
         await forget(order.id);
         if (e instanceof AgentError && e.code === 'over_limit') {
             await refuse('over_limit');
             return;
         }
-        await release(order, transport).catch(() => undefined);
+        await release(agent, order, transport).catch(() => undefined);
         throw e;
     }
     try {
         const signed = sign(usdc);
         await markSent(order.id, signed.hash, signed.expiry);
         // The last moment at which a pause can stop it.
-        if (session !== s) throw new Error('Stopped.');
-        await callCompanion('signed', { ...id, ...signed }, transport);
+        if (!isCurrent(s)) throw new Error('Stopped.');
+        await callCompanion(agent, 'signed', { ...id, ...signed }, transport);
     } catch (e) {
         logError(e);
         // If the signature was recorded, this changes nothing. Then only the chain decides.
-        await release(order, transport).catch(logError);
+        await release(agent, order, transport).catch(logError);
     }
 }
 
 async function round(s: Session) {
     await forgetPasscode();
-    const { grant, transport } = s;
+    const { agent, grant, transport } = s;
     if (grant.rules.expires <= Date.now()) throw new AgentError('unapproved', 'The access you approved has ended.');
     if ((await storedCurrentNetwork.get())?.genesisHash !== grant.network)
         throw new AgentError('unapproved', 'The wallet was switched to another network.');
-    const { epoch, paused, open } = await watchCompanion(transport);
+    const { epoch, paused, open } = await watchCompanion(agent, transport);
     if (paused || epoch !== s.epoch) throw new AgentError('unapproved', 'The permissions were changed.');
     if (!open) return;
-    const { orders } = await callCompanion('status', {}, transport);
+    const { orders } = await callCompanion(agent, 'status', {}, transport);
     let unsettled = false;
     // eslint-disable-next-line no-await-in-loop
     for (const order of orders.filter((o) => o.status === 'submitted'))
-        if (!(await settle(s.client, order, transport).catch(() => undefined)) && !isUsdc(order)) unsettled = true;
-    if (unsettled && Date.now() - sentAt < SPACING) return;
+        if (!(await settle(agent, s.client, order, transport).catch(() => undefined)) && !isUsdc(order))
+            unsettled = true;
+    if (unsettled && Date.now() - s.sentAt < SPACING) return;
     if (!orders.some((o) => o.status === 'pending' || o.status === 'approved')) return;
     await exclusive(async () => {
         // The owner may have handled it while this waited.
-        const fresh = await callCompanion('status', {}, transport);
-        if (session !== s || fresh.epoch !== s.epoch) return;
+        const fresh = await callCompanion(agent, 'status', {}, transport);
+        if (!isCurrent(s) || fresh.epoch !== s.epoch) return;
         // Whoever approves a payment holds the lock until it is signed. So this one was interrupted before that.
         const stuck = fresh.orders.find((o) => o.status === 'approved');
-        if (stuck) await release(stuck, transport);
+        if (stuck) await release(agent, stuck, transport);
         const next = fresh.orders.find((o) => o.status === 'pending');
         if (next) await (isUsdc(next) ? payUsdc : pay)(s, next);
     });
@@ -301,18 +306,19 @@ async function round(s: Session) {
 
 async function run(s: Session) {
     let failing: number | undefined;
-    while (session === s) {
+    while (isCurrent(s)) {
         try {
             // eslint-disable-next-line no-await-in-loop
             await round(s);
             failing = undefined;
         } catch (e) {
-            if (session !== s) break;
+            if (!isCurrent(s)) break;
             failing ??= Date.now();
             // Anything else can pass, for example when the node or the companion did not answer.
             const final = e instanceof AgentError && (e.kind === 'unapproved' || e.code === 'unpaired');
-            if (final) stop(e.message);
-            else if (Date.now() - failing > UNREACHABLE_AFTER) stop('The agent or the node could not be reached.');
+            if (final) stop(s.agent, e.message);
+            else if (Date.now() - failing > UNREACHABLE_AFTER)
+                stop(s.agent, 'The agent or the node could not be reached.');
         }
         // eslint-disable-next-line no-await-in-loop
         await sleep(INTERVAL);
@@ -321,46 +327,49 @@ async function run(s: Session) {
     s.close();
 }
 
-async function start(passcode: string) {
+async function start(agent: string, passcode: string) {
     if (!contexts.getContexts) throw new Error('Update Chrome to use automatic payments.');
     const seed = await unlock(passcode);
-    stop();
+    stop(agent);
     const { transport, close } =
-        relayTransport && (await isRemote())
-            ? { transport: relayTransport, close: () => undefined }
-            : createTransport();
+        relayTransport && isRemote(agent) ? { transport: relayTransport, close: () => undefined } : createTransport();
     try {
-        const { grant, epoch } = await callCompanion('status', {}, transport);
+        const { grant, epoch } = await callCompanion(agent, 'status', {}, transport);
         if (!grant?.rules.automatic || grant.paused) throw new Error('Automatic payments are not allowed.');
         const { network, key } = await signingKey(seed, grant);
         const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
-        const usdc = paysUsdc(grant.rules) ? agentAccounts(seed) : undefined;
+        const usdc = paysUsdc(grant.rules) ? await agentAccounts(seed, grant.payer) : undefined;
         const used = usdc && usedAccounts(grant.rules, usdc);
         if (used && (used.base !== grant.base || used.sol !== grant.sol))
             throw new Error('The account of the agent for USDC is not in this wallet. Save the limits again.');
-        session = { key, usdc, grant, epoch, client, transport, close };
+        const next = { agent, key, usdc, grant, epoch, client, transport, close, sentAt: 0 };
+        lastOpen = Date.now();
+        sessions.set(agent, next);
+        run(next).catch(logError);
     } catch (e) {
         close();
         throw e;
     }
-    lastOpen = Date.now();
-    chrome.action.setBadgeText({ text: 'AUTO' });
-    run(session).catch(logError);
+    showBadge();
 }
 
-const state = (): AutomaticState => ({ active: Boolean(session), ended });
+const state = (agent?: string): AutomaticState => ({
+    active: Boolean(agent && sessions.has(agent)),
+    ended: agent && ended.get(agent),
+});
 
 // A new worker has no session, whatever the badge of the previous one says.
 chrome.action.setBadgeText({ text: '' });
 
 const agentWalletHandler: ExtensionMessageHandler = (msg, _sender, respond) => {
     const request = msg.payload as AutomaticRequest;
+    const agent = request.action === 'verify' ? undefined : request.agent;
     (async () => {
         if (request.action === 'verify') await unlock(request.passcode);
-        if (request.action === 'start') await start(request.passcode);
-        if (request.action === 'stop') stop();
-        return state();
-    })().then(respond, (e: Error) => respond({ ...state(), error: e.message || 'Unable to complete this step.' }));
+        if (request.action === 'start') await start(request.agent, request.passcode);
+        if (request.action === 'stop') stop(request.agent);
+        return state(agent);
+    })().then(respond, (e: Error) => respond({ ...state(agent), error: e.message || 'Unable to complete this step.' }));
     return true;
 };
 export default agentWalletHandler;

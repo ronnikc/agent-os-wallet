@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { service } = require('./live-service.cjs');
+const { seats } = require('./live-seats.cjs');
 const { address, sameAccount } = require('./live-policy.cjs');
 const testnet = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const payer = '4inf4g36xDEQmjxDbbkqeHD2HNg9v7dohXUDH5S9en4Th53kxm';
@@ -23,7 +24,88 @@ const profile = {
 };
 const order = { order: 'one', origin: 'https://shop.example', payTo: shop, asset: 'CCD', amount: '2000000' };
 
+/** Several agents on one computer: nothing of one reaches the other, and an update loses nothing. */
+async function several() {
+    const labels = { codex: 'Codex', 'claude-code': 'Claude Code' };
+    const disk = new Map();
+    const open = () =>
+        seats({
+            labels,
+            client: profile.client,
+            names: () => [...disk.keys()].filter((n) => n !== 'main'),
+            load: (n) => JSON.parse(disk.get(n) ?? 'null'),
+            save: (state, n) => disk.set(n, JSON.stringify(state)),
+        });
+    let app = open();
+    const agent = (name, op, args = {}) => app.dispatch({ role: 'agent', agent: name, op, args });
+    const wallet = (name, op, auth, args = {}) => app.dispatch({ role: 'wallet', agent: name, op, auth, args });
+    const hello = async () =>
+        Object.fromEntries(
+            (await app.dispatch({ role: 'wallet', op: 'hello' })).agents.map((a) => [a.agent, a.requested])
+        );
+    const join = async (name, change = {}) => {
+        const { auth, epoch } = await wallet(name, 'pair');
+        await wallet(name, 'configure', auth, { epoch, profile: { ...profile, ...change } });
+        return auth;
+    };
+
+    await assert.rejects(agent('constructor', 'connect', { app: 'x' }), /unknown_agent/);
+    await assert.rejects(wallet('codex', 'pair'), /not_found/);
+    await agent('codex', 'connect', { app: 'Codex' });
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    assert.deepEqual(await hello(), { main: null, codex: 'Codex', 'claude-code': 'Claude Code' });
+    const codex = await join('codex');
+    await assert.rejects(agent('claude-code', 'get_budget'), /not_paired/);
+    const claude = await join('claude-code', { payer: shop, rules: { ...profile.rules, recipients: [payer] } });
+
+    // Both may have a request at the same time, and neither sees, pays or changes that of the other.
+    const one = await agent('codex', 'propose_payment', order);
+    const two = await agent('claude-code', 'propose_payment', { ...order, payTo: payer });
+    assert.deepEqual([one.status, two.status], ['pending', 'pending']);
+    await assert.rejects(agent('claude-code', 'payment_status', { id: one.id }), /not_found/);
+    await assert.rejects(agent('claude-code', 'cancel_proposal', { id: one.id }), /not_found/);
+    await assert.rejects(agent('claude-code', 'propose_payment', order), /invalid_address|recipient_blocked/);
+    await assert.rejects(wallet('codex', 'status', claude), /unpaired/);
+    await assert.rejects(wallet('claude-code', 'status', codex), /unpaired/);
+    const { epoch } = await wallet('codex', 'status', codex);
+    await wallet('codex', 'claim', codex, { epoch, id: one.id, fee: '0' });
+    const spent = async (name, auth) => (await wallet(name, 'status', auth)).books.CCD.spent;
+    assert.deepEqual([await spent('codex', codex), await spent('claude-code', claude)], ['2000000', '0']);
+
+    // Pausing or revoking one leaves the other one alone, also after a restart.
+    await wallet('codex', 'lock', codex);
+    app = open();
+    assert.equal((await agent('claude-code', 'payment_status', { id: two.id })).status, 'pending');
+    await assert.rejects(agent('codex', 'propose_payment', { ...order, order: 'two' }), /inactive/);
+    const { epoch: last } = await wallet('codex', 'status', codex);
+    await wallet('codex', 'revoke', codex, { epoch: last });
+    await assert.rejects(agent('codex', 'get_budget'), /not_paired/);
+    assert.equal((await agent('claude-code', 'get_budget')).payer, shop);
+
+    // An agent that an earlier version connected is still the same one, under its name and without it.
+    disk.clear();
+    app = open();
+    await agent('main', 'connect', { app: 'Codex' });
+    const before = await join('main');
+    const kept = await agent(undefined, 'propose_payment', order);
+    assert.equal((await agent('codex', 'payment_status', { id: kept.id })).id, kept.id);
+    await agent('codex', 'connect', { app: 'Codex' });
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    assert.deepEqual(await hello(), { main: 'Codex', 'claude-code': 'Claude Code' });
+    assert.equal((await wallet('main', 'status', before)).orders.length, 1);
+    // Without a name only an agent that is alone can be meant.
+    disk.clear();
+    app = open();
+    await agent('codex', 'connect', { app: 'Codex' });
+    await join('codex');
+    assert.equal((await agent(undefined, 'get_budget')).payer, payer);
+    await agent('claude-code', 'connect', { app: 'Claude Code' });
+    await assert.rejects(agent(undefined, 'get_budget'), /not_paired/);
+    console.log('several agents ok');
+}
+
 async function main() {
+    await several();
     assert.equal(address(payer).length, 64);
     assert(!sameAccount(payer, shop));
     for (const bad of [payer.slice(0, -1), payer.slice(0, -1) + 'n', '', null, '0'.repeat(50)])
@@ -567,12 +649,15 @@ async function processes() {
                 const r = run(download, 'setup', '--agent', agent, '--extension', id);
                 assert.equal(r.status, 0, r.stderr);
             }
-        const command = { command: process.execPath, args: [installed, 'mcp'] };
+        const command = (agent) => ({ command: process.execPath, args: [installed, 'mcp', agent] });
         const servers = (file) => JSON.parse(fs.readFileSync(file)).mcpServers;
-        assert.deepEqual(servers(desktop), { mine: { command: 'x' }, 'agent-os-wallet': command });
+        assert.deepEqual(servers(desktop), {
+            mine: { command: 'x' },
+            'agent-os-wallet': command('claude-desktop'),
+        });
         assert.equal(JSON.parse(fs.readFileSync(desktop)).theme, 'dark');
-        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['agent-os-wallet'], command);
-        assert.deepEqual(servers(at('.cursor/mcp.json'))['agent-os-wallet'], command);
+        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['agent-os-wallet'], command('antigravity'));
+        assert.deepEqual(servers(at('.cursor/mcp.json'))['agent-os-wallet'], command('cursor'));
         const toml = fs.readFileSync(at('.codex/config.toml'), 'utf8');
         assert(toml.startsWith('model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n\n[mcp_servers.agent-os-wallet'));
         assert.equal(toml.split('[mcp_servers.agent-os-wallet]').length, 2);
@@ -601,7 +686,8 @@ async function processes() {
             const r = spawnSync(manifest.path, [origin], options);
             return r.status === 0 ? JSON.parse(r.stdout.subarray(4)) : undefined;
         };
-        assert.equal(native({ op: 'hello' }).result.requested, 'Cursor');
+        const asking = ({ result }) => result.agents.filter((a) => a.requested).map((a) => a.agent);
+        assert.deepEqual(asking(native({ op: 'hello' })), ['claude-desktop', 'chatgpt', 'antigravity', 'cursor']);
         assert.equal(native({ op: 'hello' }, 'https://evil.example'), undefined);
         // A wallet that pays automatically keeps one process and sends it many messages, in any chunks.
         const open = spawnSync(manifest.path, manifest.allowed_origins, {
@@ -612,38 +698,46 @@ async function processes() {
         const replies = [];
         for (let rest = open.stdout; rest.length; rest = rest.subarray(4 + rest.readUInt32LE()))
             replies.push(JSON.parse(rest.subarray(4, 4 + rest.readUInt32LE())));
-        assert.deepEqual([replies.length, replies[1].error, replies[2].result.requested], [3, 'unpaired', 'Cursor']);
-        const { result } = native({ op: 'pair' });
+        assert.deepEqual([replies.length, replies[1].error, asking(replies[2]).length], [3, 'unpaired', 4]);
+        const { result } = native({ op: 'pair', agent: 'cursor' });
         const configured = native({
             op: 'configure',
+            agent: 'cursor',
             auth: result.auth,
             args: { epoch: result.epoch, profile: { ...profile, client: result.client } },
         });
         assert(!configured.error, configured.error);
-        assert(run(installed, 'wait').stdout.startsWith('Connected.'));
+        assert(run(installed, 'wait', 'cursor').stdout.startsWith('Connected.'));
+        assert.equal(JSON.parse(run(installed, 'call', 'chatgpt', 'get_budget').stdout).error, 'not_paired');
         // A sandbox around the agent's commands forbids the connection. The message must say what to do.
         const sandbox = path.join(home, 'sandbox.cjs');
         fs.writeFileSync(
             sandbox,
             "const s=require('node:net');s.connect=()=>{const c=new s.Socket();setImmediate(()=>c.destroy(Object.assign(new Error('connect EPERM'),{code:'EPERM'})));return c}"
         );
-        const refused = spawnSync(process.execPath, ['-r', sandbox, installed, 'wait'], { env, encoding: 'utf8' });
+        const refused = spawnSync(process.execPath, ['-r', sandbox, installed, 'wait', 'cursor'], {
+            env,
+            encoding: 'utf8',
+        });
         assert.equal(refused.status, 1);
         assert.match(refused.stderr, /^blocked_by_sandbox \(EPERM\)\n.*outside the sandbox/);
-        assert.equal(JSON.parse(run(installed, 'call', 'propose_payment', '{}').stdout).error, 'invalid_input');
+        assert.equal(
+            JSON.parse(run(installed, 'call', 'cursor', 'propose_payment', '{}').stdout).error,
+            'invalid_input'
+        );
 
         // Kill the service without cleanup. Several programs that need it at once start exactly one.
         assert.equal(services().length, 1);
         process.kill(Number(services()[0]), 'SIGKILL');
         const calls = Array.from({ length: 6 }, () => {
-            const child = spawn(process.execPath, [installed, 'call', 'get_budget'], { env });
+            const child = spawn(process.execPath, [installed, 'call', 'cursor', 'get_budget'], { env });
             return once(child, 'exit').then(([code]) => code);
         });
         assert.deepEqual(await Promise.all(calls), [0, 0, 0, 0, 0, 0]);
         await new Promise((resolve) => setTimeout(resolve, 2500));
         assert.equal(services().length, 1);
 
-        const mcp = spawn(process.execPath, [installed, 'mcp'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+        const mcp = spawn(process.execPath, [installed, 'mcp', 'cursor'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
         children.push(mcp);
         const lines = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
         const rpc = async (method, params, rpcId = 1) => {

@@ -128,7 +128,8 @@ describe('an agent through a relay', () => {
         ask = (await import('@popup/popupX/pages/AgentWallet/relay')).askRelay;
         await tick();
     }
-    const owner = (op: string, args: Record<string, unknown> = {}) => live.callCompanion(op, args, live.viaRelay);
+    const owner = (op: string, args: Record<string, unknown> = {}, id = 'relay:main') =>
+        live.callCompanion(id, op, args);
     const rules = (change = {}) => ({
         assets: { CCD: caps },
         recipients: [shop] as string[] | null,
@@ -161,7 +162,7 @@ describe('an agent through a relay', () => {
     async function connected() {
         await ask({ action: 'pair', url, code: 'abcd-efgh' });
         ({ epoch } = await owner('pair'));
-        await ask({ action: 'connect', expires: await configure() });
+        await ask({ action: 'connect', agent: 'relay:main', expires: await configure() });
     }
 
     /** The old worker is gone and does not connect again. */
@@ -226,14 +227,14 @@ describe('an agent through a relay', () => {
         relay.refuse = '';
         const { asking, connected: none } = await ask({ action: 'pair', url, code: 'abcd-efgh' });
         expect(asking).toEqual({ url, host: 'claude.ai' });
-        expect(none).toBeUndefined();
+        expect(none).toEqual({});
         expect(relay.asked.map((m) => m.type)).toEqual(['pair', 'pair']);
         // The relay cannot ask for anything yet.
         expect(await buy('early')).toMatchObject({ error: 'not_paired' });
         expect(store.agentWalletRelayJournalV1).toBeUndefined();
         await ask({ action: 'cancel' });
         expect(relay.asked[2].type).toBe('deny');
-        await expect(ask({ action: 'connect', expires: 0 })).rejects.toThrow('expired');
+        await expect(ask({ action: 'connect', agent: 'relay:main', expires: 0 })).rejects.toThrow('expired');
     });
 
     test('a background of an earlier version is noticed', async () => {
@@ -243,7 +244,7 @@ describe('an agent through a relay', () => {
         mocked(global).chrome.runtime.sendMessage = async () => undefined;
         await expect(ask({ action: 'status' })).rejects.toThrow('reload arrow');
         mocked(global).chrome.runtime.sendMessage = sendMessage;
-        expect(await ask({ action: 'status' })).toEqual({ version: 3 });
+        expect(await ask({ action: 'status' })).toEqual({ version: 4, connected: {} });
     });
 
     test('the wallet proves its key for this relay only, and each connection has its own key', async () => {
@@ -399,10 +400,7 @@ describe('an agent through a relay', () => {
         expect(relay.hellos).toHaveLength(2);
         expect(relay.hellos[1]).toMatchObject({ known: true, key: relay.hellos[0].key });
         expect((await ask({ action: 'status' })).connected).toEqual({
-            url,
-            host: 'claude.ai',
-            online: true,
-            ended: false,
+            'relay:main': { url, host: 'claude.ai', online: true, ended: false },
         });
         expect((await buy('one')).result.id).toBe(result.id);
         // 3 of 9 CCD are spent.
@@ -430,11 +428,48 @@ describe('an agent through a relay', () => {
         expect(relay.sockets).toHaveLength(1);
     });
 
+    test('two agents outside this computer share nothing', async () => {
+        await connected();
+        const first = relay.sockets[0];
+        const { result } = await buy('one');
+        // A second app gets the next free place.
+        await ask({ action: 'pair', url, code: 'ABCDEFGH' });
+        const id = live.newRemote(await live.loadAgents());
+        expect(id).toBe('relay:2');
+        const { epoch: second } = await owner('pair', {}, id);
+        const profile = { name: 'ChatGPT', payer, network: testnet.genesisHash, client: 'relay', rules: rules() };
+        await expect(owner('configure', { epoch: second, profile }, id)).rejects.toThrow('Claude already pays');
+        await owner('configure', { epoch: second, profile: { ...profile, payer: stranger } }, id);
+        // Nobody can take the place of a connected agent.
+        await expect(ask({ action: 'connect', agent: 'relay:main', expires: 1 })).rejects.toThrow('connected here');
+        await ask({ action: 'connect', agent: id, expires: profile.rules.expires });
+        expect(relay.hellos[0].key).not.toBe(relay.hellos[1].key);
+
+        // The last socket belongs to the second app. It sees only its own requests.
+        expect(await relay.call('payment_status', { id: result.id })).toMatchObject({ error: 'not_found' });
+        expect(await relay.call('cancel_proposal', { id: result.id })).toMatchObject({ error: 'not_found' });
+        expect((await relay.call('get_budget')).result.payer).toBe(stranger);
+        expect((await buy('one')).result.id).not.toBe(result.id);
+        expect(badge).toBe('2');
+        expect(await orders()).toHaveLength(1);
+        expect(Object.keys((await ask({ action: 'status' })).connected ?? {})).toEqual(['relay:main', id]);
+
+        // Without the second one the first one goes on.
+        await owner('revoke', { epoch: (await owner('status', {}, id)).epoch }, id);
+        expect(relay.sockets[1].readyState).toBe(3);
+        expect(first.readyState).toBe(1);
+        expect(badge).toBe('1');
+        expect((await ask({ action: 'status' })).connected).toMatchObject({ 'relay:main': { online: true } });
+        expect(live.newRemote(await live.loadAgents())).toBe(id);
+    });
+
     test('when the relay ended the connection, the wallet says so and stops trying', async () => {
         await connected();
         relay.push({ type: 'gone' });
         await tick(20);
-        expect((await ask({ action: 'status' })).connected).toMatchObject({ online: false, ended: true });
+        expect((await ask({ action: 'status' })).connected).toMatchObject({
+            'relay:main': { online: false, ended: true },
+        });
         await start();
         expect(relay.sockets).toHaveLength(1);
     });

@@ -11,7 +11,7 @@ import {
     signMessage,
     transferMessage,
 } from '@shared/solana/wire';
-import { Account, deriveAccount, getBalance, isUsdcAsset, USDC_DECIMALS, usdcNetworks } from '@shared/usdc';
+import { Account, agentIndex, deriveAccount, getBalance, isUsdcAsset, USDC_DECIMALS, usdcNetworks } from '@shared/usdc';
 import { finalBlock, isUsed, latestBlock } from '@shared/usdc/evm';
 import type { EvmNetwork, SolanaNetwork } from '@shared/usdc';
 import { canReceive, newBlockhash, readPayment } from '@shared/usdc/solana';
@@ -33,10 +33,14 @@ export const assetTitle = (genesisHash: string, asset: string) => {
 export const payerOf = (grant: Pick<LiveGrant, 'base' | 'sol'>, asset: string) =>
     asset === 'sol:USDC' ? grant.sol : grant.base;
 export type AgentAccounts = { evm: Account; solana: Account };
-export const agentAccounts = (seed: string): AgentAccounts => ({
-    evm: deriveAccount({ kind: 'evm' }, seed, 'agent'),
-    solana: deriveAccount({ kind: 'solana' }, seed, 'agent'),
-});
+/** The accounts of the agent that pays CCD from `payer`. */
+export async function agentAccounts(seed: string, payer: string): Promise<AgentAccounts> {
+    const index = await agentIndex(payer);
+    return {
+        evm: deriveAccount({ kind: 'evm' }, seed, index),
+        solana: deriveAccount({ kind: 'solana' }, seed, index),
+    };
+}
 /** The accounts that the companion needs to know for these limits. */
 export const usedAccounts = ({ assets }: LiveGrant['rules'], { evm, solana }: AgentAccounts) => ({
     ...(['base:USDC', 'xdc:USDC'].some((a) => assets[a]) ? { base: evm.address } : {}),

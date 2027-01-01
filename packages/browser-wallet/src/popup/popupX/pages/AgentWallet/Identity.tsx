@@ -34,11 +34,15 @@ type Props = {
     accounts: Account[];
     /** The account that the connected agent already pays from. */
     payer?: string;
+    /** The account to start with for an agent that is not connected yet. */
+    suggested: string;
     registry: Registry;
     ids: AgentId[];
     change: (ids: AgentId[]) => void;
     /** The ID that the connected agent uses. It is shown first. */
     current?: string;
+    /** The name of another connected agent that already pays from the account of this ID. */
+    user: (id: AgentId) => string | undefined;
     /** The owner looks at another finished Agent ID. */
     select: (id: AgentId) => void;
     /** What the owner does next with a finished Agent ID. */
@@ -69,7 +73,20 @@ function useHoldings(client: ConcordiumGRPCClient, accounts: string[]) {
 type CardChoice = 'sign' | 'own' | 'none';
 
 export default function Identity(props: Props) {
-    const { accounts, payer: paying, registry, ids, change, current, select, next, skip, create } = props;
+    const {
+        accounts,
+        payer: paying,
+        suggested,
+        registry,
+        ids,
+        change,
+        current,
+        user,
+        select,
+        next,
+        skip,
+        create,
+    } = props;
     const client = useAtomValue(grpcClientAtom);
     const [shown, show] = useState<string | undefined>(
         () => (ids.find((id) => !isComplete(id)) ?? ids.find((id) => id.token && id.token === current) ?? ids[0])?.key
@@ -80,7 +97,7 @@ export default function Identity(props: Props) {
     // depend on the account that is open: after creating one for the agent, that is often the new one.
     const other = (address?: string) => accounts.find((a) => a.address !== address)?.address ?? accounts[0].address;
     const [owner, setOwner] = useState(other(paying));
-    const [payer, setPayer] = useState(paying ?? accounts[accounts.length - 1].address);
+    const [payer, setPayer] = useState(paying ?? suggested);
     const held = useHoldings(client, form === 'new' ? [owner, payer] : []);
     const mixedUp = owner !== payer && (held[payer] ?? BigInt(0)) > (held[owner] ?? held[payer]);
     const [choice, setChoice] = useState<CardChoice>('sign');
@@ -451,6 +468,9 @@ export default function Identity(props: Props) {
                 </small>
             )}
             {isComplete(id) && id.token === current && <small>Your connected agent uses this ID.</small>}
+            {user(id) && (
+                <small>{user(id)} already pays from the account of this ID. Choose or create another one.</small>
+            )}
             {!isComplete(id) && !id.open && id.token && (
                 <small>The ID exists. This last step tells everyone which account pays for the agent.</small>
             )}

@@ -7,12 +7,16 @@
 
     &__roles {
         display: flex;
+        flex-wrap: wrap;
         padding: rem(4px);
         border-radius: $semantic-radius-m;
         background: $semantic-surface-primary-a10;
 
         button {
-            flex: 1;
+            flex: 1 0 auto;
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
             padding: rem(8px);
             border: 0;
             border-radius: $semantic-radius-s;

@@ -53,14 +53,20 @@ function runtime({
         const db = new DatabaseSync(path.join(home, 'orders.sqlite'));
         // Hold the file for the life of this process. A second service must never become a second writer.
         db.exec(
-            'PRAGMA busy_timeout=2000; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, value TEXT NOT NULL)'
+            'PRAGMA busy_timeout=2000; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS seats (name TEXT PRIMARY KEY, value TEXT NOT NULL)'
         );
         const read = db.prepare('SELECT value FROM journal WHERE id=1');
         const write = db.prepare('INSERT OR REPLACE INTO journal VALUES (1,?)');
+        // Several agents on one computer. The first one keeps the place that it had before there were several.
+        const readSeat = db.prepare('SELECT value FROM seats WHERE name=?');
+        const writeSeat = db.prepare('INSERT OR REPLACE INTO seats VALUES (?,?)');
+        const list = db.prepare('SELECT name FROM seats ORDER BY rowid');
+        const isFirst = (name) => name === undefined || name === 'main';
         return {
             exclusive: true,
-            load: () => JSON.parse(read.get()?.value || 'null'),
-            save: (s) => write.run(JSON.stringify(s)),
+            names: () => list.all().map(({ name: seat }) => seat),
+            load: (name) => JSON.parse((isFirst(name) ? read.get() : readSeat.get(name))?.value || 'null'),
+            save: (s, name) => (isFirst(name) ? write.run(JSON.stringify(s)) : writeSeat.run(name, JSON.stringify(s))),
         };
     }
     function start(open = journal) {
@@ -93,7 +99,7 @@ function runtime({
             const shutdown = () => server.close(() => process.exit(0));
             process.once('SIGTERM', shutdown);
             process.once('SIGINT', shutdown);
-            const app = service({ client: did, load: store.load, save: store.save });
+            const app = service({ client: did, load: store.load, save: store.save, names: store.names });
             console.error(banner + (app.pin ? ' Enter this once in the wallet within five minutes: ' + app.pin : ''));
             console.error('Local MCP client: ' + did);
             console.error('Press Ctrl+C to stop all sessions.');
@@ -207,7 +213,8 @@ function runtime({
             }
         }
     }
-    async function mcp() {
+    /** `agent` names the program that asks, if several can be connected. */
+    async function mcp(agent) {
         let active = false,
             initialized = false;
         const out = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
@@ -245,7 +252,12 @@ function runtime({
                     'unknown_tool'
                 );
                 try {
-                    const { result, error } = await call({ role: 'agent', op: params.name, args: params.arguments });
+                    const { result, error } = await call({
+                        role: 'agent',
+                        agent,
+                        op: params.name,
+                        args: params.arguments,
+                    });
                     return ok({
                         isError: Boolean(error),
                         content: [
@@ -290,8 +302,8 @@ function runtime({
                 data = data.subarray(size + 4);
                 let response;
                 try {
-                    const { op, args, auth } = JSON.parse(frame.toString('utf8'));
-                    response = await call({ role: 'wallet', op, args, auth });
+                    const { op, args, auth, agent } = JSON.parse(frame.toString('utf8'));
+                    response = await call({ role: 'wallet', op, args, auth, agent });
                 } catch {
                     response = { error: 'companion_unavailable' };
                 }
@@ -306,7 +318,7 @@ function runtime({
     async function main(mode, arg) {
         if (!windows) process.umask(0o077);
         if (mode === 'start') return start();
-        if (mode === 'mcp') return mcp();
+        if (mode === 'mcp') return mcp(arg);
         if (mode === 'manifest') {
             requireThat(/^[a-p]{32}$/.test(arg), 'invalid_id');
             console.log(

@@ -566,7 +566,7 @@ describe('live Agent ID', () => {
         expect(text).toBe(
             'Allow the Concordium account below to register ownership of the external key identified by:\nCZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t\n\nConcordium account: 4QvZXeKbWf1GYVSBuKnpPmFnfU9VB8eYQgSEPFh1JpFQc7kaih\nConcordium network: ccd:4221332d34e1694168c2a0c0b3fd0f27\nRegistry contract: <12801,0>\nKey namespace: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\nScheme: solana-ed25519-text'
         );
-        const agent = deriveAccount(solanaDevnet, seed, 'agent');
+        const agent = deriveAccount(solanaDevnet, seed, 1);
         const id = await registerKey(
             client,
             testnetRegistry,
