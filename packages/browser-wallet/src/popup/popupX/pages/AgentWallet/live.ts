@@ -158,8 +158,10 @@ export class AgentError extends Error {
         super(message);
     }
 }
-const refusal = (message: string, code: 'over_limit' | 'insufficient_funds' | 'unknown_recipient') =>
-    new AgentError('refused', message, code);
+const refusal = (
+    message: string,
+    code: 'over_limit' | 'network_fee_over_limit' | 'insufficient_funds' | 'unknown_recipient'
+) => new AgentError('refused', message, code);
 async function native(
     op: string,
     args: Record<string, unknown>,
@@ -288,7 +290,7 @@ export function parseRecipients(text: string) {
 }
 
 /** Build the transfer only from the order on screen. The agent cannot supply a payload, a memo or a contract call. */
-export function paymentTransaction(order: LiveOrder): {
+export function paymentTransaction(order: Pick<LiveOrder, 'asset' | 'decimals' | 'amount' | 'payTo'>): {
     type: AccountTransactionType;
     payload: AccountTransactionInput;
 } {
@@ -326,6 +328,27 @@ export function inEuro(microCcd: bigint, perEuro: { numerator: bigint; denominat
 export async function networkFee(client: ConcordiumGRPCClient, order: LiveOrder) {
     const { type, payload } = paymentTransaction(order);
     return convertEnergyToMicroCcd(getEnergyCost(type, payload), await client.getBlockChainParameters());
+}
+
+/** The agent sees the fee in its budget. So it does not ask for a payment that only the fee takes above a limit. */
+export async function reportFees(
+    id: string,
+    client: ConcordiumGRPCClient,
+    { payer, rules }: LiveGrant,
+    transport?: Transport
+) {
+    // The service that is paid covers the network fee of a USDC payment.
+    const assets = Object.entries(rules.assets).filter(([asset]) => !isUsdc({ asset }));
+    if (!assets.length) return;
+    const parameters = await client.getBlockChainParameters();
+    const values = assets.map(([asset, { decimals, per }]) => {
+        // The largest amount, because a longer number costs a little more.
+        const amount = per === '0' ? '1' : per;
+        const { type, payload } = paymentTransaction({ asset, decimals, amount, payTo: payer });
+        const fee = convertEnergyToMicroCcd(getEnergyCost(type, payload), parameters);
+        return [asset, fee.microCcdAmount.toString()];
+    });
+    await callCompanion(id, 'fees', { values: Object.fromEntries(values) }, transport);
 }
 
 /** Checks that the wallet makes itself, right before it signs. Do not rely on the companion for these. */
@@ -420,8 +443,15 @@ export const reserve = (order: LiveOrder, fee: CcdAmount.Type, { rules, network,
             const used = (list: Spent[]) =>
                 sum(list, (s) => (s.asset === asset ? s.amount : '0')) +
                 (asset === 'CCD' ? sum(list, (s) => s.fee) : BigInt(0));
-            if (!caps || used(today) > BigInt(caps.daily) || used(all) > BigInt(caps.total))
-                throw refusal('This payment and its network fee are above the limit you approved.', 'over_limit');
+            const fits = (extra: bigint) =>
+                used(today) - extra <= BigInt(caps.daily) && used(all) - extra <= BigInt(caps.total);
+            if (caps && fits(BigInt(0))) return;
+            if (caps && asset === 'CCD' && fits(fee.microCcdAmount))
+                throw refusal(
+                    'The network fee takes this payment above the limit you approved.',
+                    'network_fee_over_limit'
+                );
+            throw refusal('This payment and its network fee are above the limit you approved.', 'over_limit');
         });
         if (today.filter((s) => s.asset === order.asset).length > rules.assets[order.asset].count)
             throw refusal('The number of payments for today is used up.', 'over_limit');

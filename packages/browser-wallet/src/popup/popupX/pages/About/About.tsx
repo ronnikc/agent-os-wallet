@@ -76,6 +76,8 @@ export default function About() {
                 <Text.Capture>
                     {t('supportDescription')}
                     <Text.ExternalLink path={urls.support}>{t('supportLink')}</Text.ExternalLink>
+                    {t('supportEmail')}
+                    <a href={`mailto:${urls.supportEmail}`}>{urls.supportEmail}</a>
                 </Text.Capture>
             </Page.Main>
             <Page.Footer>

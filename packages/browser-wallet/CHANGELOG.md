@@ -2,6 +2,11 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.6.1
+
+-   The agent sees the network fee of a CCD payment and the largest payment that still fits with it. A refusal because of the fee alone has its own reason, `network_fee_over_limit`.
+-   The About page shows an address for support.
+
 ## 0.6.0
 
 ### Added

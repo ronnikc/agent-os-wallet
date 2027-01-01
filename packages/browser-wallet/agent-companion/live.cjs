@@ -27,7 +27,8 @@ const tools = [
     {
         name: 'get_budget',
         description:
-            'Read the network, your Agent ID, the assets with their decimals and the remaining limits. Call this before proposing a payment.',
+            'Read the network, your Agent ID, the assets with their decimals, the remaining limits and the network fee. ' +
+            'largestPaymentNow is the most that fits with its fee. Call this before proposing a payment.',
         inputSchema: { type: 'object', additionalProperties: false, properties: {} },
     },
     {
@@ -89,6 +90,9 @@ const hints = {
     invalid_offer:
         'This is not the price of an x402 service. Pass the PAYMENT-REQUIRED header or the JSON body on unchanged.',
     unsupported_asset: 'The owner has not set a limit for this. The owner can add it in the wallet with Edit limits.',
+    network_fee_over_limit:
+        'The amount fits, but the network fee takes this payment above a limit set by the owner. get_budget shows the fee ' +
+        'and the largest payment that fits now. The owner can raise the daily limit, or wait until it starts again at 00:00 UTC.',
     recipient_blocked: 'The owner has not allowed this recipient.',
     review_pending: 'Another payment is still waiting for the owner. Resolve that one first.',
     blocked_by_sandbox:
@@ -249,7 +253,7 @@ async function cli(source) {
         pipeName: server,
         name,
         description: 'Agent OS Wallet companion',
-        server: { name: server, version: '0.6.0' },
+        server: { name: server, version: '0.6.1' },
         instructions:
             'Real payments. The owner approves each one in the Agent OS Wallet, or allowed automatic payments within limits. Never ask for a seed phrase, passcode or private key.',
         banner: 'LIVE payments. The wallet signs them, after your approval or within the automatic limits you set.',

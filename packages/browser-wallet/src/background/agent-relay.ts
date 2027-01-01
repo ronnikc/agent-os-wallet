@@ -15,6 +15,7 @@ import {
     isRemote,
     LiveOrder,
     loadAgents,
+    reportFees,
     settle,
     Transport,
 } from '@popup/popupX/pages/AgentWallet/live';
@@ -40,6 +41,8 @@ const PING_INTERVAL = 20000;
 const SILENCE_LIMIT = 50000;
 const REPLY_TIMEOUT = 15000;
 const SETTLE_TIMEOUT = 8000;
+const FEE_TIMEOUT = 4000;
+const FEES_LAST = 60000;
 const LONGEST_WAIT = 60000;
 const MAX_MESSAGE = 16384;
 const REQUESTS_PER_HOUR = 30;
@@ -67,6 +70,8 @@ type Channel = {
     queue: Promise<unknown>;
     current?: { secret: string; link?: Link };
     wait: number;
+    /** When the network fee was read, and for which permissions. */
+    fees?: { permission: string; at: number };
 };
 const channels = new Map<string, Channel>();
 function channelOf(agent: string) {
@@ -143,6 +148,18 @@ async function reconcile(agent: string, id: unknown) {
     const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
     await settle(idOf(agent), client, order, direct);
 }
+/** The network fee of today belongs to the budget. Without it, the agent learns about the fee only when it is refused. */
+async function refreshFees(channel: Channel) {
+    const id = idOf(channel.agent);
+    const { grant, epoch } = await callCompanion(id, 'status', {}, direct);
+    const network = await storedCurrentNetwork.get();
+    if (!grant || network?.genesisHash !== grant.network) return;
+    const permission = `${grant.network}:${epoch}`;
+    if (channel.fees?.permission === permission && Date.now() - channel.fees.at < FEES_LAST) return;
+    const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
+    await reportFees(id, client, grant, direct);
+    Object.assign(channel, { fees: { permission, at: Date.now() } });
+}
 const within = (task: Promise<unknown>, time: number) =>
     Promise.race([
         task,
@@ -159,6 +176,11 @@ async function fromAgent(channel: Channel, op: unknown, args: unknown) {
         await within(
             reconcile(channel.agent, input.id).catch(() => undefined),
             SETTLE_TIMEOUT
+        );
+    if (op === 'get_budget' || op === 'propose_payment')
+        await within(
+            refreshFees(channel).catch(() => undefined),
+            FEE_TIMEOUT
         );
     return ask(channel, { role: 'agent', op, args: input });
 }

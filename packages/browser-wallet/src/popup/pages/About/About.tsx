@@ -25,7 +25,7 @@ export default function About() {
             <div className="about-page__support">
                 <h3>{t('title')}</h3>
                 {t('description')}
-                <a href="mailto:support@concordium.software">support@concordium.software</a>
+                <a href={`mailto:${urls.supportEmail}`}>{urls.supportEmail}</a>
             </div>
 
             <div>

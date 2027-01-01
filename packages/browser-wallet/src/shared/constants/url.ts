@@ -7,6 +7,7 @@ const urls = {
     zkpDocumentation: 'https://docs.concordium.com/en/mainnet/docs/guides/proofs.html',
     website: 'https://agent-os-protocol.com',
     support: 'https://github.com/ronnikc/agent-os-protocol/issues',
+    supportEmail: 'ronni@gothard.dk',
     supportWebsite: 'https://support.concordium.software',
     documentationWebsite: 'https://developer.concordium.software/en/mainnet/index.html',
     websiteCcdToken: 'https://www.concordium.com/ccd-token',
