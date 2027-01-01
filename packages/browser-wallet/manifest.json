@@ -1,5 +1,6 @@
 {
-    "name": "Concordium Wallet",
+    "name": "Agent OS Wallet",
+    "short_name": "Agent OS Wallet",
     "manifest_version": 3,
     "content_scripts": [
         {
@@ -37,9 +38,9 @@
     "commands": {
         "_execute_action": {
             "suggested_key": {
-                "default": "Shift+Alt+C"
+                "default": "Shift+Alt+A"
             },
-            "description": "Start the extension"
+            "description": "Open the Agent OS Wallet"
         }
     }
 }

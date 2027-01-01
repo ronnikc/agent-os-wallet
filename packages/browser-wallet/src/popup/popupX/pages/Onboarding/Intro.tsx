@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import Text from '@popup/popupX/shared/Text';
 import Page from '@popup/popupX/shared/Page';
 import { UiStyle } from '@shared/storage/types';
-import FullLogo from '@assets/svgX/UiKit/Custom/concordium-full-logo.svg';
+import FullLogo from '@assets/brand/logo.svg';
 import LandingImg from '@assets/svgX/UiKit/Custom/graphic-landing-3.svg';
 
 export default function Intro() {

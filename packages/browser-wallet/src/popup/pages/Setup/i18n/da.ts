@@ -2,7 +2,7 @@ import type en from './en';
 
 const t: typeof en = {
     intro: {
-        welcome: 'Velkommen til Concordium Wallet for web.',
+        welcome: 'Velkommen til Agent OS Wallet.',
         description:
             'På de følgende sider vil du blive guidet igennem at oprette en ny wallet, eller at genskabe en allerede eksisterende wallet.',
     },

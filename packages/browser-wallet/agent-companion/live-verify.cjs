@@ -295,7 +295,7 @@ async function processes() {
     const { CODEX_HOME, ...rest } = process.env;
     const env = { ...rest, HOME: home, CLAUDE_CONFIG_DIR: home };
     const download = path.join(home, 'agent-companion.cjs');
-    const installed = path.join(home, '.concordium-agent-wallet/agent-companion.cjs');
+    const installed = path.join(home, '.agent-os-wallet/agent-companion.cjs');
     const id = 'a'.repeat(32);
     const run = (...args) => spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 20000 });
     const at = (file) => path.join(home, file);
@@ -326,13 +326,13 @@ async function processes() {
             }
         const command = { command: process.execPath, args: [installed, 'mcp'] };
         const servers = (file) => JSON.parse(fs.readFileSync(file)).mcpServers;
-        assert.deepEqual(servers(desktop), { mine: { command: 'x' }, 'concordium-agent-wallet': command });
+        assert.deepEqual(servers(desktop), { mine: { command: 'x' }, 'agent-os-wallet': command });
         assert.equal(JSON.parse(fs.readFileSync(desktop)).theme, 'dark');
-        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['concordium-agent-wallet'], command);
-        assert.deepEqual(servers(at('.cursor/mcp.json'))['concordium-agent-wallet'], command);
+        assert.deepEqual(servers(at('.gemini/config/mcp_config.json'))['agent-os-wallet'], command);
+        assert.deepEqual(servers(at('.cursor/mcp.json'))['agent-os-wallet'], command);
         const toml = fs.readFileSync(at('.codex/config.toml'), 'utf8');
-        assert(toml.startsWith('model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n\n[mcp_servers.concordium'));
-        assert.equal(toml.split('[mcp_servers.concordium-agent-wallet]').length, 2);
+        assert(toml.startsWith('model = "x"\n\n[mcp_servers.mine]\ncommand = "x"\n\n[mcp_servers.agent-os-wallet'));
+        assert.equal(toml.split('[mcp_servers.agent-os-wallet]').length, 2);
         // Settings that cannot be read are left alone and the owner gets the text to add.
         fs.writeFileSync(at('.cursor/mcp.json'), '{ // comment');
         const manual = run(download, 'setup', '--agent', 'cursor', '--extension', id);
@@ -343,7 +343,7 @@ async function processes() {
         const folder =
             process.platform === 'darwin' ? 'Library/Application Support/Google/Chrome' : '.config/google-chrome';
         const manifest = JSON.parse(
-            fs.readFileSync(path.join(home, folder, 'NativeMessagingHosts/com.concordium.agent_wallet.json'))
+            fs.readFileSync(path.join(home, folder, 'NativeMessagingHosts/com.agent_os.wallet.json'))
         );
         assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
         const frame = (message) => {

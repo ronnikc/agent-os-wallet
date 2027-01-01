@@ -10,6 +10,8 @@ const t = {
     allowlistInfo:
         'Allowlisting a service means that it can request identity proofs and signatures from selected accounts.\n\nYou can modify which accounts are accessible to the service below. Any allowlisted service can request proofs.',
     remove: 'Remove service from allowlist',
+    preferred: 'Always use this wallet',
+    preferredInfo: "Only needed if Concordium's own wallet is installed too. Reload the website after a change.",
 };
 
 export default t;

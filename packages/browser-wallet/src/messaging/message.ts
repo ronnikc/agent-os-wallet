@@ -63,7 +63,8 @@ export enum InternalMessageType {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Payload = any;
 
-export const FILTER_MARKER_GUID = '5d81f460-d1ba-4a28-b7c1-3cf466f86568';
+// Pages see the messages of every installed wallet. Concordium's wallet has another marker, so each answers only its own.
+export const FILTER_MARKER_GUID = 'b0f2c1de-6a53-4b0e-9d0b-2f7c5a1e84c6';
 
 export class BaseMessage {
     public readonly ccFilterMarker = FILTER_MARKER_GUID;

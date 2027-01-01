@@ -1956,6 +1956,7 @@ __metadata:
     "@concordium/web-sdk": ^12.0.2
     "@craftamap/esbuild-plugin-html": ^0.7.0
     "@floating-ui/react": ^0.27.2
+    "@fontsource-variable/inter": ^6.0.2
     "@mdx-js/react": ^1.6.22
     "@noble/ed25519": ^1.7.0
     "@noble/hashes": ^1.3.2
@@ -2763,6 +2764,13 @@ __metadata:
   version: 0.2.8
   resolution: "@floating-ui/utils@npm:0.2.8"
   checksum: deb98bba017c4e073c7ad5740d4dec33a4d3e0942d412e677ac0504f3dade15a68fc6fd164d43c93c0bb0bcc5dc5015c1f4080dfb1a6161140fe660624f7c875
+  languageName: node
+  linkType: hard
+
+"@fontsource-variable/inter@npm:^6.0.2":
+  version: 6.0.2
+  resolution: "@fontsource-variable/inter@npm:6.0.2"
+  checksum: 83f16f3f3b67c7e97bae2c25fb0b50ab74ff9b0b35aae754cd0c53d540dfc3dac1a9c97c376d1f112d6d830353714f3f0820f473969ff61fe484da57a2997da5
   languageName: node
   linkType: hard
 

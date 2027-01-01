@@ -1,6 +1,8 @@
-# concordium-browser-wallet
+# Agent OS Wallet
 
-This repository contains the implementation of the Concordium browser wallet, which is an extension for the chrome browser. It consists of 4 separate packages:
+A Chrome wallet for people and their AI agents. The owner sets the limits, the agent asks to pay, and the keys stay in the wallet. It is based on the [Concordium Browser Wallet](https://github.com/Concordium/concordium-browser-wallet) and its full history is kept here. It is not a Concordium release. See the [changelog](./packages/browser-wallet/CHANGELOG.md) for the differences and the [install guide](./packages/browser-wallet/agent-companion/INSTALL.md).
+
+It consists of these packages:
 
 -   [browser-wallet](./packages/browser-wallet) is the actual extension installed in chrome.
 -   [browser-wallet-api](./packages/browser-wallet-api) is the API injected into web pages, allowing easy integration with the extension.
@@ -28,7 +30,7 @@ The primary package is the [browser-wallet](./packages/browser-wallet) package, 
 -   Run `yarn build:(dev|prod)` (Note these are global commands and can be run from anywhere in the repository)
 
 Please check out the [README for that package](.packages/browser-wallet/README.md), for more information, including how to install this unpacked version.
-To build the extension for release, use the "Release browser wallet" action.
+To package the extension for testers, see [Package a test build](./packages/browser-wallet/agent-companion/README.md#package-a-test-build).
 
 ## Development and building packages
 

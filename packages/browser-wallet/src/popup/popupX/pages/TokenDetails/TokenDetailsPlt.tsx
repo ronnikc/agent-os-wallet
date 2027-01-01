@@ -135,7 +135,7 @@ function TokenDetails({ credential }: { credential: WalletCredential }) {
     return (
         <Page className="token-details-x">
             <Page.Main>
-                <Text.DynamicSize baseFontSize={32} baseTextLength={17} className="heading_big plt">
+                <Text.DynamicSize baseFontSize={28} baseTextLength={17} className="heading_big plt">
                     {renderedBalance} {trunctateSymbol(pltSymbol)}
                 </Text.DynamicSize>
                 <div className="token-details-x__action-buttons">

@@ -89,7 +89,7 @@ function Balance({ credential }: { credential: WalletCredential }) {
     return (
         <div className="main-page-x__balance">
             <div className="main-page-x__balance_info">
-                <Text.DynamicSize baseFontSize={55} baseTextLength={10} className="heading_large">
+                <Text.DynamicSize baseFontSize={46} baseTextLength={10} className="heading_large">
                     {ccdBalance} CCD
                 </Text.DynamicSize>
                 <Tooltip position="top" title={t('tooltip.title')} text={t('tooltip.text')} className="info-icon">
@@ -390,7 +390,7 @@ function MainPagePendingAccount() {
         <Page className="main-page-x">
             <div className="main-page-x__balance">
                 <div className="main-page-x__balance_info">
-                    <Text.DynamicSize baseFontSize={55} baseTextLength={10} className="heading_large">
+                    <Text.DynamicSize baseFontSize={46} baseTextLength={10} className="heading_large">
                         0.00 CCD
                     </Text.DynamicSize>
                     <Tooltip position="top" title={t('tooltip.title')} text={t('tooltip.text')} className="info-icon">

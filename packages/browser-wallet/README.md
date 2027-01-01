@@ -1,6 +1,6 @@
-# Browser wallet
+# Agent OS Wallet
 
-This directory contains the code for the chrome extension used to interact with the concordium blockchain.
+This directory contains the code of the Chrome extension.
 
 ## Installing
 

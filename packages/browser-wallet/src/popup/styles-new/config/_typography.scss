@@ -1,7 +1,6 @@
 @use 'sass:map';
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap');
 
-$t-font-family-ibm: 'IBM Plex Sans', sans-serif;
+$t-font-family-ibm: 'Inter', system-ui, sans-serif;
 $t-font-weight-light: 300;
 $t-font-weight-regular: 400;
 $t-font-weight-medium: 500;

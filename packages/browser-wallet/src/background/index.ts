@@ -11,6 +11,7 @@ import {
     getGenesisHash,
     sessionOpenPrompt,
     storedAcceptedTerms,
+    storedPreferredWallet,
     storedAllowlist,
     storedCurrentNetwork,
     storedCredentials,
@@ -24,7 +25,6 @@ import { ChromeStorageKey, NetworkConfiguration } from '@shared/storage/types';
 import { getTermsAndConditionsConfig } from '@shared/utils/network-helpers';
 import { parsePayload } from '@shared/utils/payload-helpers';
 import { BackgroundSendTransactionPayload } from '@shared/utils/types';
-import { buildURLwithSearchParameters } from '@shared/utils/url-helpers';
 import { Buffer } from 'buffer/';
 import { startMonitoringPendingStatus } from './confirmation';
 import { createCredentialFinishHandler } from './credential-finish';
@@ -93,6 +93,14 @@ async function exportGRPCLocation(
     return onSuccess(`${network.grpcUrl}:${network.grpcPort}`);
 }
 
+/** Runs in the page. Give Concordium websites this wallet, also when another one was there first or comes later. */
+function takeOverConcordium() {
+    const own = window.agentOsWallet;
+    if (!own || Object.getOwnPropertyDescriptor(window, 'concordium')?.get) return;
+    Object.defineProperty(window, 'concordium', { configurable: true, get: () => own, set: () => undefined });
+    window.dispatchEvent(new Event('concordium#initialized'));
+}
+
 async function executeInjectScript(tabId: number): Promise<void> {
     await chrome.scripting.executeScript({
         target: { tabId },
@@ -101,19 +109,9 @@ async function executeInjectScript(tabId: number): Promise<void> {
         files: ['inject.js'],
         world: 'MAIN',
     });
-}
-
-async function reportVersion(network?: NetworkConfiguration) {
-    const baseUrl = 'https://concordium.matomo.cloud/matomo.php';
-    const params = {
-        idsite: '3',
-        rec: '1',
-        action_name: 'app-startup',
-        dimension1: chrome.runtime.getManifest().version,
-        dimension2: network?.name ?? 'none',
-    };
-    await fetch(buildURLwithSearchParameters(baseUrl, params));
-    // TODO: log if this fails
+    if (await storedPreferredWallet.get()) {
+        await chrome.scripting.executeScript({ target: { tabId }, func: takeOverConcordium, world: 'MAIN' });
+    }
 }
 
 async function checkForNewTermsAndConditions() {
@@ -161,8 +159,6 @@ const startupHandler = async () => {
         await startMonitoringPendingStatus(network);
     }
     checkForNewTermsAndConditions();
-
-    reportVersion(network);
 };
 
 const networkChangeHandler = (network: NetworkConfiguration) => startMonitoringPendingStatus(network);

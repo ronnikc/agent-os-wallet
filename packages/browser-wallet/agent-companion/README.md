@@ -1,6 +1,6 @@
 # Agent Wallet companion
 
-The companion connects an AI agent on your computer to the Concordium Browser Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, or let the wallet pay automatically within limits you set. Only the wallet signs. There are two separate programs:
+The companion connects an AI agent on your computer to the Agent OS Wallet over MCP. The agent asks to pay. You approve each payment in the wallet, or let the wallet pay automatically within limits you set. Only the wallet signs. There are two separate programs:
 
 -   `live.cjs` makes **real payments** in CCD and protocol-level tokens on Mainnet or Testnet. It is available in every build.
 -   `local.cjs` is an offline simulation for reviewers, in development builds on Testnet only. See [Local Agent Wallet review](#local-agent-wallet-review).
@@ -58,18 +58,18 @@ An agent in a browser tab or on a phone, for example Claude or ChatGPT, cannot r
 
 The rules are the same as for a local agent, and at most 30 requests an hour are accepted. The relay could change a request or invent one. So the wallet warns when you approve a payment to an account that you have not paid recently. Automatic payments go to the accounts that you name, or to any account if you allow that, within the limits and until the end date. They stop when the relay ends the connection. The relay sees each request, the account and the limits. It cannot sign, approve or change a limit. Payments work only while Chrome is open.
 
-The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, for Testnet and Mainnet. Real payments have been tested on Testnet only. The code is in `src/background/agent-relay.ts`.
+The relay is open source, and **Use another relay** takes any address. The default is `https://relay.agent-os-protocol.com`. Agent OS Protocol runs it as a test, for Testnet and Mainnet. The code is in `src/background/agent-relay.ts`.
 
 ### Commands
 
-| Command                             | Purpose                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `setup --agent NAME --extension ID` | Install in `~/.concordium-agent-wallet`, register with the installed browsers, add the MCP server |
-| `wait`                              | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again        |
-| `call TOOL JSON`                    | Use a tool without MCP, for example until the agent has been restarted                            |
-| `mcp`                               | MCP server over stdio. The agent starts it                                                        |
+| Command                             | Purpose                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------ |
+| `setup --agent NAME --extension ID` | Install in `~/.agent-os-wallet`, register with the installed browsers, add the MCP server  |
+| `wait`                              | Wait up to 90 seconds for the approval, then print the budget. Exit code 2 means try again |
+| `call TOOL JSON`                    | Use a tool without MCP, for example until the agent has been restarted                     |
+| `mcp`                               | MCP server over stdio. The agent starts it                                                 |
 
-`NAME` is `claude-desktop`, `claude-code`, `chatgpt`, `codex`, `antigravity`, `cursor` or `other`. `other` prints the MCP settings instead of writing them. Existing settings are kept and the original file is copied to `*.before-concordium` first. The service starts by itself when the agent or the wallet needs it and keeps running in the background.
+`NAME` is `claude-desktop`, `claude-code`, `chatgpt`, `codex`, `antigravity`, `cursor` or `other`. `other` prints the MCP settings instead of writing them. Existing settings are kept and the original file is copied to `*.before-agent-os-wallet` first. The service starts by itself when the agent or the wallet needs it and keeps running in the background.
 
 Start on Testnet. On Mainnet, make the first payment a small one to an account you control.
 

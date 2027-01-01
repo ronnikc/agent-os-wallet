@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { generatePath, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import Page from '@popup/popupX/shared/Page';
@@ -7,7 +7,9 @@ import Text from '@popup/popupX/shared/Text';
 import Card from '@popup/popupX/shared/Card';
 import Button from '@popup/popupX/shared/Button';
 import { Input } from '@popup/popupX/shared/Form/Input';
+import { ToggleCheckbox } from '@popup/popupX/shared/Form/ToggleCheckbox';
 import { storedAllowlistAtom } from '@popup/store/account';
+import { preferredWalletAtom } from '@popup/store/settings';
 import { useCurrentOpenTabUrl } from '@popup/shared/utils/tabs';
 import { absoluteRoutes } from '@popup/popupX/constants/routes';
 import { visibleOrigins } from './origins';
@@ -17,6 +19,7 @@ function ConnectedSites() {
     const nav = useNavigate();
     const { loading, value } = useAtomValue(storedAllowlistAtom);
     const current = useCurrentOpenTabUrl();
+    const [preferred, setPreferred] = useAtom(preferredWalletAtom);
     const [search, setSearch] = useState('');
     const origins = Object.keys(value ?? {});
     const matches = visibleOrigins(origins, search, current);
@@ -60,6 +63,19 @@ function ConnectedSites() {
                         ))}
                     </Card>
                 )}
+                <Card className="preferred-wallet">
+                    <Card.Row>
+                        <div className="site-origin">
+                            <Text.MainRegular>{t('preferred')}</Text.MainRegular>
+                            <Text.Capture>{t('preferredInfo')}</Text.Capture>
+                        </div>
+                        <ToggleCheckbox
+                            name="preferred-wallet"
+                            checked={preferred}
+                            onChange={(e) => setPreferred(e.target.checked)}
+                        />
+                    </Card.Row>
+                </Card>
             </Page.Main>
         </Page>
     );

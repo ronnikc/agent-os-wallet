@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
+
+## 0.1.0
+
+### Added
+
+-   Run next to Concordium's own wallet. Each answers only its own websites. **Always use this wallet** on the page of connected sites gives Concordium websites this one.
+-   Websites find the wallet as `window.agentOsWallet`, with the event `agentOsWallet#initialized`.
+
+### Changed
+
+-   Own name, logo, colors, extension ID and storage. The local companion is installed in `~/.agent-os-wallet` with the MCP server `agent-os-wallet`.
+-   The passcode is stretched with 600,000 rounds instead of 10,000 before it encrypts the recovery phrase or a backup. Backups of the Concordium Browser Wallet can still be imported.
+-   Fonts are part of the wallet. It no longer loads them from Google and Fontshare each time it opens.
+
+### Removed
+
+-   The report of wallet version and network to Concordium's analytics server at each start.
+
+## Before 0.1.0
 
 ### Added
 

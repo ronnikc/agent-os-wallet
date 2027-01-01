@@ -1,15 +1,18 @@
-# Concordium Agent Wallet test build
+# Agent OS Wallet test build
 
-The Concordium Browser Wallet with the Agent Wallet, packaged as a separate test extension. It is not a Concordium release, it is not in the Chrome Web Store and it has not been audited.
+A wallet for you and your AI agents, based on the Concordium Browser Wallet. It is not a Concordium release, it is not in the Chrome Web Store and it has not been audited.
 
 ## Install the wallet
 
 1. Put this folder somewhere permanent. Chrome runs the wallet from here.
-2. Add a new profile in Chrome. The test wallet then stays apart from your main wallet.
-3. Open `chrome://extensions` and turn on **Developer mode** at the top right.
-4. Select **Load unpacked** and choose the `extension` folder. The card must say **Concordium Agent Wallet (test build)**.
-5. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
-6. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay by hand. Fees count towards the daily and lifetime limits.
+2. Open `chrome://extensions` and turn on **Developer mode** at the top right.
+3. Select **Load unpacked** and choose the `extension` folder. The card must say **Agent OS Wallet**.
+4. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
+5. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay by hand. Fees count towards the daily and lifetime limits.
+
+## Next to Concordium's own wallet
+
+Both wallets can run in the same browser. Each has its own accounts, passcode and storage. Concordium websites then open Concordium's wallet. To use this one, open the menu, select **Accounts** and then **See list** next to **Connected sites**. Turn on **Always use this wallet** and reload the website. Websites can also ask for this wallet by name, as `window.agentOsWallet`.
 
 ## Give your agent an ID
 
@@ -53,14 +56,12 @@ Chrome does not update an unpacked extension. Replace the contents of the same f
 
 ## Stop and remove
 
-**Pause agent** and **Revoke access** in the wallet take effect at once. To remove everything, move your funds out, select **Remove** on the extension card and ask your agent to remove the `concordium-agent-wallet` MCP server. Then restart the computer and delete `.concordium-agent-wallet` in your home folder and this folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.
+**Pause agent** and **Revoke access** in the wallet take effect at once. To remove everything, move your funds out, select **Remove** on the extension card and ask your agent to remove the `agent-os-wallet` MCP server. Then restart the computer and delete `.agent-os-wallet` in your home folder and this folder. Removing the extension deletes the wallet from this browser, so keep the recovery phrase until the accounts are empty.
 
 ## What has been tested
 
-On 31 December 2026 builds of this version made 24 real transactions on the public Concordium Testnet, in Chromium on Linux with Claude Code as the agent. They minted Agent ID 2399, linked it to a separate paying account and made 22 CCD payments, 12 of them automatic. The test computer could not open the port of the Testnet node, so the wallet reached the chain through a local adapter to Concordium's public services. The adapter could not do the trial run of a registry transaction and answered yes.
+This version was tested in Chromium on Linux against a simulated network: accounts, Agent IDs, payments, automatic payments and the relay, and both wallets side by side. It has made no transaction on a public network yet.
 
-Three more Testnet payments went through a relay, two of them through `relay.agent-os-protocol.com`. Claude Code asked for the last one.
+The payment code comes from the Concordium Agent Wallet test build 2.12.2.8. That build made real payments on Testnet and Mainnet and minted an Agent ID on both.
 
-The relay connection was also checked on a simulated Mainnet.
-
-Not tested yet: minting an Agent ID or a real payment on Mainnet, a direct connection from the Agent Wallet to a node, token payments on a public network, setup on Windows or macOS, Claude or ChatGPT in a browser tab, and other agents.
+Not tested yet: setup on Windows or macOS, token payments on a public network, and agents other than Claude.
