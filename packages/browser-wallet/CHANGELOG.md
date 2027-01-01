@@ -2,6 +2,13 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.8.1
+
+### Changed
+
+-   The spending limits list every token of the agent, each with its own limits. A new token opens directly below the others, **Add another token** stays next to them, and one button adds USDC on all networks at once.
+-   After you approve a new agent that pays in USDC, the wallet shows its balances and leads to the address for each network. **Add funds** on the page of the agent opens the same view, and the page says when the agent has no USDC.
+
 ## 0.8.0
 
 ### Added

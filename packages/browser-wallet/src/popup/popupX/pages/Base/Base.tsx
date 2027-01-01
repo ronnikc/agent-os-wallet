@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { DisplayAsQR, useAsyncMemo } from 'wallet-common-helpers';
@@ -50,8 +50,11 @@ type ViewProps = { network: UsdcNetwork; holders: Holder[] };
 function Account({ network, holders }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
-    const [holder, setHolder] = useState(0);
-    const [view, setView] = useState<'overview' | 'receive' | 'send'>('overview');
+    // The page of an agent leads straight to the account that the owner should fill.
+    const state = useLocation().state as { receive?: string } | null;
+    const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
+    const [holder, setHolder] = useState(Math.max(asked, 0));
+    const [view, setView] = useState<'overview' | 'receive' | 'send'>(asked < 0 ? 'overview' : 'receive');
     const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
     const [to, setTo] = useState('');
