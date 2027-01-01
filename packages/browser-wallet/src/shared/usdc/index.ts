@@ -18,9 +18,12 @@ import {
 } from './network';
 import type { UsdcAsset, UsdcNetwork } from './network';
 import * as onSolana from './solana';
+import { findHistory, loadHistory, Movement } from './history';
 
+export { findHistory, loadHistory };
 export { USDC_DECIMALS } from './network';
 export type {
+    Movement,
     Account,
     Balance,
     EvmNetwork,
@@ -44,6 +47,8 @@ export const baseSepolia: EvmNetwork = {
     test: true,
     layerTwo: true,
     rpc: 'https://sepolia.base.org',
+    // A block every 0.2 seconds, so this is about two days.
+    logs: { url: 'https://base-sepolia-rpc.publicnode.com', range: 49000, pages: 18 },
     explorer: 'https://sepolia.basescan.org',
     usdc: { name: 'USDC', version: '2', chainId: 84532, contract: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' },
 };
@@ -58,6 +63,7 @@ export const xdcApothem: EvmNetwork = {
     test: true,
     layerTwo: false,
     rpc: 'https://rpc.apothem.network',
+    logs: { url: 'https://rpc.apothem.network', range: 49000, pages: 4 },
     explorer: 'https://testnet.xdcscan.com',
     usdc: { name: 'USDC', version: '2', chainId: 51, contract: '0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4' },
 };
@@ -96,6 +102,8 @@ export const base: EvmNetwork = {
     test: false,
     rpc: 'https://mainnet.base.org',
     backup: 'https://base-rpc.publicnode.com',
+    // A block every 0.2 seconds, so this is about two days.
+    logs: { url: 'https://base-rpc.publicnode.com', range: 49000, pages: 18 },
     explorer: 'https://basescan.org',
     // This contract signs with another name than the one on the test network.
     usdc: { name: 'USD Coin', version: '2', chainId: 8453, contract: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
@@ -108,6 +116,7 @@ export const xdc: EvmNetwork = {
     test: false,
     rpc: 'https://xdc.drpc.org',
     backup: 'https://rpc.ankr.com/xdc',
+    logs: { url: 'https://rpc.xinfin.network', range: 49000, pages: 7 },
     explorer: 'https://xdcscan.com',
     usdc: { name: 'USDC', version: '2', chainId: 50, contract: '0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1' },
 };
@@ -130,6 +139,7 @@ export const nearMainnet: NearNetwork = {
     test: false,
     rpc: 'https://rpc.mainnet.fastnear.com',
     archive: 'https://archival-rpc.mainnet.fastnear.com',
+    transfers: 'https://transfers.main.fastnear.com/v0/transfers',
     explorer: 'https://nearblocks.io',
     contract: '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
 };
@@ -151,8 +161,8 @@ export const keepFirstAccounts = (payer: string) => chrome.storage.local.set({ [
 export const firstAgentPayer = async (): Promise<string | undefined> =>
     (await chrome.storage.local.get(firstAgent))[firstAgent];
 /**
- * The agent never pays from the account of the owner, which is number 0, and every agent has an account of its own.
- * The number follows from the Concordium account that the agent pays from. So the recovery phrase alone finds all of
+ * Every Concordium account has USDC accounts of its own. An agent pays from those of its Concordium account, and never
+ * from number 0, which belongs to the owner. The number follows from the address of the Concordium account. So the recovery phrase alone finds all of
  * them again, whatever this browser still knows.
  */
 export async function agentIndex(payer: string) {

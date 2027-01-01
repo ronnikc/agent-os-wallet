@@ -56,7 +56,7 @@ The names keep the agents on this computer apart. They are not a lock: a program
 
 The wallet also holds USDC on Base, XDC Network, Solana and NEAR. The accounts come from your recovery phrase, and each agent has its own.
 
-1. On the overview, select one of these networks. **My account** is yours, the tabs next to it belong to your agents.
+1. On the overview, select one of these networks. The page opens with the Concordium account you have selected. Every account has an address of its own, and the tabs of your agents are next to it.
 2. Select **Receive** and copy the address. Send only USDC, and only on that network. On Testnet, [faucet.circle.com](https://faucet.circle.com) gives free test USDC.
 3. To let an agent pay, open it with the robot icon, select **Edit limits** and choose USDC under **Add another token**. These limits are separate from the limits in CCD. Then select **Add funds**. It shows what the agent holds and the address to fill on each network.
 4. Give the agent the address of an x402 service, for example "Pay for this page with my wallet: ADDRESS". The service pays the network fee.
