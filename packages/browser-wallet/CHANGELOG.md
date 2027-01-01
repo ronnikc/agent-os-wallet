@@ -12,6 +12,7 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 ### Fixed
 
 -   The globe opens the connected sites. It opened the account list, which the account name below it opens as well.
+-   The right passcode no longer shows as incorrect after Chrome stopped the idle background of the wallet, for example when opening the seed phrase. The wallet asks for the passcode again before it opens a page that needs it, such as saving the seed phrase or sending.
 
 ## 0.1.0
 
