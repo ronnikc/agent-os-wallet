@@ -1,0 +1,243 @@
+/* eslint-disable import/extensions */
+import { Buffer } from 'buffer/';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { encodeCall, parseAddress, signTransaction } from '@shared/evm/signing';
+import { isKeyAccount } from '@shared/near/wire';
+import { fromBase58, isKeyAddress, isSolanaAddress, signMessage, toBase58, transferMessage } from '@shared/solana/wire';
+import * as evm from './evm';
+import { serviceKey } from './intentsConfig';
+import * as near from './near';
+import { Account, Balance, NetworkError, rpc, SentTransfer, Signed, USDC_DECIMALS, UsdcNetwork } from './network';
+import * as onSolana from './solana';
+
+/**
+ * Circle's own service does not reach NEAR. NEAR Intents does: the USDC goes to an address that is made for this one
+ * move, and the service pays out on the other network, or sends it back. So unlike with Circle, the owner trusts this
+ * service for the minute that it takes. https://docs.near-intents.org
+ */
+const api = 'https://1click.chaindefuser.com/v0';
+/** Circle's USDC on each network, as the service calls it. There is no test network. */
+const assets: Record<string, string | undefined> = {
+    'eip155:8453': 'nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near',
+    'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near',
+    'near:mainnet': 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
+};
+/** The most that can move at once, in whole USDC. */
+export const LARGEST_BY_INTENTS = 20n;
+export const viaIntents = (from: UsdcNetwork, to: UsdcNetwork) =>
+    (from.kind === 'near') !== (to.kind === 'near') && !!assets[from.id] && !!assets[to.id];
+
+export type Order = {
+    source: UsdcNetwork;
+    target: UsdcNetwork;
+    from: string;
+    to: string;
+    /** What the service gets, and what this wallet gets. */
+    amount: bigint;
+    fee: bigint;
+    treasury: string;
+};
+const ask = (path: string, body?: object) =>
+    fetch(`${api}${path}`, {
+        ...(body
+            ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+            : {}),
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20000),
+    });
+
+// Hundredths of a percent. The owner sees what arrives with the first one. The second one is stricter, so that a small
+// change of the price between the two questions does not stop the move.
+const tolerance = { shown: 50, signed: 30 };
+// If the service cannot pay out within this time, it sends the USDC back.
+const REFUND_AFTER = 60 * 60000;
+// The service watches the address for three days.
+const LEAST_WATCH = 24 * 3600000;
+type Quote = Record<string, string | number | undefined>;
+/** An offer. The signature covers what was asked, so nobody on the way can change the address or the recipient. */
+async function askPrice({ source, target, from, to, amount }: Order, dry: boolean) {
+    const request = {
+        dry,
+        swapType: 'EXACT_INPUT',
+        slippageTolerance: dry ? tolerance.shown : tolerance.signed,
+        originAsset: assets[source.id],
+        depositType: 'ORIGIN_CHAIN',
+        destinationAsset: assets[target.id],
+        amount: amount.toString(),
+        refundTo: from,
+        refundType: 'ORIGIN_CHAIN',
+        recipient: to,
+        recipientType: 'DESTINATION_CHAIN',
+        deadline: new Date(Date.now() + REFUND_AFTER).toISOString(),
+    };
+    const reply = await ask('/quote', request)
+        .then((r) => (r.ok ? r.json() : undefined))
+        .catch(() => undefined);
+    const { quote, signature, timestamp } = (reply ?? {}) as { quote?: Quote; signature?: string; timestamp?: string };
+    const none = new NetworkError('NEAR Intents gave no price for this. Try again in a moment.');
+    if (!quote || typeof signature !== 'string') throw none;
+    // An offer without an address is signed without the details that come with one.
+    const signedLater = ['timeEstimate', 'refundFee', 'withdrawFee', 'deadline', 'timeWhenInactive'];
+    const offer = Object.entries(quote).filter(([name, value]) => value && !(dry && signedLater.includes(name)));
+    const signed: Quote = { ...(request as unknown as Quote), ...Object.fromEntries(offer), timestamp };
+    const text = JSON.stringify(signed, Object.keys(signed).sort());
+    let genuine = false;
+    try {
+        genuine = ed25519.verify(
+            fromBase58(signature.replace(/^ed25519:/, ''), 64),
+            new Uint8Array(Buffer.from(toBase58(sha256(new Uint8Array(Buffer.from(text, 'utf8')))), 'utf8')),
+            fromBase58(serviceKey)
+        );
+    } catch {
+        // What cannot be read is not genuine.
+    }
+    if (!genuine) throw new NetworkError('The answer of NEAR Intents is not genuine. Nothing was sent.');
+    const least = String(quote.minAmountOut);
+    if (!/^[0-9]{1,15}$/.test(least) || quote.amountIn !== request.amount || BigInt(least) > amount) throw none;
+    return { least: BigInt(least), quote };
+}
+const isAddressOn = ({ kind }: UsdcNetwork, address: unknown): address is string => {
+    if (kind === 'near') return isKeyAccount(address);
+    if (kind === 'solana') return isSolanaAddress(address) && isKeyAddress(address as string);
+    try {
+        return parseAddress(address as string) === address && !/^0x0{40}$/.test(address);
+    } catch {
+        return false;
+    }
+};
+/** The address for this one move. */
+async function askDeposit(order: Order, least: bigint) {
+    const offer = await askPrice(order, false);
+    if (offer.least < least)
+        throw new NetworkError('The price of the delivery went up. Go back and check the new amounts.');
+    const { depositAddress, depositMemo, deadline } = offer.quote;
+    if (
+        !isAddressOn(order.source, depositAddress) ||
+        depositAddress === order.from ||
+        depositMemo ||
+        !(Date.parse(String(deadline)) > Date.now() + LEAST_WATCH)
+    )
+        throw new NetworkError('NEAR Intents gave an answer that this wallet cannot use. Nothing was sent.');
+    return depositAddress;
+}
+
+type Later = Signed & { status: SentTransfer['status'] };
+type Side = {
+    coinFee: bigint;
+    sign: (account: Account, deposit: string) => Promise<Signed & { later?: Later }>;
+};
+const gasForTransfer = 90000n;
+const limits = { units: 100000, microLamportsPerUnit: 50000n };
+/** How to pay the service and this wallet on the first network. */
+async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<Side> {
+    if (source.kind === 'near') {
+        if (!treasury || !(await near.canReceive(source, treasury)))
+            throw new NetworkError(`Moves from ${source.name} are not open yet.`);
+        const { cost, sign } = await near.prepareDeposit(source, from);
+        return {
+            coinFee: cost,
+            sign: (account, deposit) => sign(account, { to: deposit, amount }, { to: treasury, amount: fee }),
+        };
+    }
+    if (source.kind === 'solana') {
+        if (!(await onSolana.canReceive(source, treasury)))
+            throw new NetworkError(`Moves from ${source.name} are not open yet.`);
+        if (!source.id.endsWith((await rpc<string>(source, 'getGenesisHash', [])).slice(0, 32)))
+            throw new NetworkError('The server belongs to another network.');
+        // The address is new, so its account for USDC has to be opened.
+        const rent = BigInt(await rpc<number>(source, 'getMinimumBalanceForRentExemption', [165]));
+        const work = (BigInt(limits.units) * limits.microLamportsPerUnit) / 1000000n;
+        return {
+            coinFee: onSolana.signatureFee + work + rent,
+            sign: async (account, deposit) => {
+                const { blockhash, lastValidBlockHeight } = await onSolana.newBlockhash(source);
+                const message = transferMessage({
+                    feePayer: from,
+                    from,
+                    to: deposit,
+                    mint: source.mint,
+                    amount,
+                    decimals: USDC_DECIMALS,
+                    blockhash,
+                    open: true,
+                    ...limits,
+                    also: { to: treasury, amount: fee },
+                });
+                const { raw, signature } = signMessage(message, account);
+                return { raw, hash: signature, nonce: lastValidBlockHeight };
+            },
+        };
+    }
+    await evm.requireNetwork(source);
+    const costs = await evm.readCosts(source, from, evm.signedSize, evm.signedSize);
+    return {
+        coinFee: 2n * gasForTransfer * costs.maxFeePerGas + costs.layerOne,
+        sign: async ({ privateKey }, deposit) => {
+            const pay = (nonce: number, to: string, value: bigint) => ({
+                ...signTransaction(
+                    {
+                        chainId: source.chainId,
+                        nonce,
+                        maxFeePerGas: costs.maxFeePerGas,
+                        maxPriorityFeePerGas: costs.tip,
+                        gas: gasForTransfer,
+                        to: source.usdc.contract,
+                        value: 0n,
+                        data: encodeCall('transfer(address,uint256)', to, value),
+                    },
+                    privateKey
+                ),
+                nonce,
+            });
+            return {
+                ...pay(costs.nonce, deposit, amount),
+                // The fee is only sent after the USDC arrived.
+                later: { ...pay(costs.nonce + 1, treasury, fee), status: 'sent' as const },
+            };
+        },
+    };
+}
+
+/** Everything that has to hold before the owner can confirm. */
+export async function prepareIntents(order: Order, { coin }: Balance) {
+    const { source } = order;
+    const { coinFee, sign } = await sideOf(order);
+    if (coin < coinFee + (source.kind === 'solana' ? onSolana.smallestBalance : 0n))
+        throw new NetworkError(`There is not enough ${source.coin} on ${source.name} for the network fee.`);
+    const { least } = await askPrice(order, true);
+    return {
+        least,
+        coinFee,
+        sign: async (account: Account) => {
+            const deposit = await askDeposit(order, least);
+            return { ...(await sign(account, deposit)), deposit };
+        },
+    };
+}
+
+type State = {
+    status?: string;
+    swapDetails?: { destinationChainTxHashes?: { hash?: string }[]; nearTxHashes?: string[] };
+};
+/** Tell the service where to look, which makes it faster. It also finds the payment without this. */
+export const tellService = (deposit: string, hash: string) =>
+    ask('/deposit/submit', { depositAddress: deposit, txHash: hash }).then(
+        () => undefined,
+        () => undefined
+    );
+/** What the service says about a move, and the transactions that could have delivered it. */
+export async function readState(target: UsdcNetwork, deposit: string) {
+    const response = await ask(`/status?depositAddress=${encodeURIComponent(deposit)}`);
+    if (!response.ok) return undefined;
+    const { status, swapDetails: details } = (await response.json()) as State;
+    const hashes = [
+        ...(details?.destinationChainTxHashes ?? []).map((t) => t?.hash),
+        ...(target.kind === 'near' ? [...(details?.nearTxHashes ?? [])].reverse() : []),
+    ].filter((hash): hash is string => typeof hash === 'string' && /^[0-9a-zA-Z]{40,100}$/.test(hash));
+    return { arrived: status === 'SUCCESS', returned: status === 'REFUNDED', hashes };
+}
+/** Where the owner and the help of the service can look at a move. */
+export const intentsLink = (deposit: string) => `https://explorer.near-intents.org/transactions/${deposit}`;

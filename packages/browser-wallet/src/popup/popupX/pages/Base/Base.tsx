@@ -29,6 +29,7 @@ import {
     followMoves,
     followTransfers,
     getBalance,
+    intentsLink,
     loadHistory,
     loadTransfers,
     largestMove,
@@ -164,8 +165,10 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
     }, [network, account.address, held]);
     /** Moves to this account that Circle did not deliver in time. The owner can do it. */
     const overdue = moves.filter(
-        (m) => isLate(m) && m.target === network.id && m.to === account.address && canClaim(network)
+        (m) => isLate(m) && !m.deposit && m.target === network.id && m.to === account.address && canClaim(network)
     );
+    /** The same for NEAR Intents. Only its own help can do something then. */
+    const stuck = moves.filter((m) => isLate(m) && !!m.deposit);
     const payments = paymentsOf(
         t,
         network,
@@ -238,7 +241,9 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             setAmount('');
             leave();
         });
-    const largest = largestMove(network);
+    const largest = target && largestMove(network, target);
+    /** Who brings USDC to the chosen network. */
+    const carrier = target && (network.kind === 'near' || target.kind === 'near') ? 'intents' : 'circle';
     const problem = error && <ErrorMessage className="base-x__error">{error}</ErrorMessage>;
 
     return (
@@ -288,6 +293,25 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                                 />
                             )}
                         </div>
+                        {stuck.map((m) => (
+                            <Card key={m.hash} className="base-x__late">
+                                <Text.Main>{t('stuckTitle', { network: networkName(m.target) })}</Text.Main>
+                                <Text.Capture>
+                                    {t('stuckNote', {
+                                        amount: usdc(BigInt(m.amount) - BigInt(m.fee)),
+                                        deposit: m.deposit,
+                                    })}
+                                </Text.Capture>
+                                <a
+                                    className="base-x__explorer"
+                                    href={intentsLink(m.deposit as string)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                >
+                                    {t('stuckLink')}
+                                </a>
+                            </Card>
+                        ))}
                         {overdue.map((m) => (
                             <Card key={m.hash} className="base-x__late">
                                 <Text.Main>{t('lateTitle', { network: networkName(m.source) })}</Text.Main>
@@ -421,7 +445,12 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             value={amount}
                             onChange={(e) => setAmount(e.currentTarget.value)}
                         />
-                        <Text.Capture>{t('moveNote', { name: holderName, percent: MOVE_FEE_PERCENT })}</Text.Capture>
+                        <Text.Capture>
+                            {t(carrier === 'intents' ? 'moveNoteIntents' : 'moveNote', {
+                                name: holderName,
+                                percent: MOVE_FEE_PERCENT,
+                            })}
+                        </Text.Capture>
                         {target && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
@@ -443,7 +472,10 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             title={t('moveFee', { percent: MOVE_FEE_PERCENT })}
                             value={`${usdc(move.fee)} USDC`}
                         />
-                        <Card.RowDetails title={t('delivery')} value={`${usdc(move.delivery)} USDC`} />
+                        <Card.RowDetails
+                            title={t(move.byIntents ? 'deliveryIntents' : 'delivery')}
+                            value={`${usdc(move.delivery)} USDC`}
+                        />
                         <Card.RowDetails
                             title={t('fee')}
                             value={t('feeValue', {
@@ -453,6 +485,11 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         />
                         <Card.RowDetails title={t('moveTo', { name: holderName })} value={move.to} />
                         <Text.Capture>{t('moveFinal')}</Text.Capture>
+                        {move.byIntents && (
+                            <Text.Capture>
+                                {t(network.kind === 'evm' ? 'moveBack' : 'moveBackFee', { network: network.name })}
+                            </Text.Capture>
+                        )}
                         {problem}
                     </Card>
                 )}

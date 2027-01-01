@@ -44,9 +44,17 @@ const t = {
     arrives: 'Arrives on {{network}}, at least',
     leaves: 'Leaves this account',
     moveFee: 'Agent OS Wallet fee ({{percent}}%)',
+    moveNoteIntents:
+        'It goes to the account of {{name}} on the other network, usually within a few minutes. Circle does not deliver to or from NEAR, so another service does it: NEAR Intents. It holds your USDC while it is on its way. The fee of this wallet is {{percent}}%.',
     delivery: 'Delivery by Circle',
+    deliveryIntents: 'Delivery by NEAR Intents, at most',
     moveTo: 'Account of {{name}}',
     moveFinal: 'A move cannot be undone. You can close the wallet while it is on its way.',
+    moveBack:
+        'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. Then there is no fee for this wallet.',
+    moveBackFee:
+        'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. The fee of this wallet is paid together with the move and does not come back.',
+    moveReturned: 'Not delivered, sent back',
     moveConfirm: 'Move {{amount}} USDC to {{network}}',
     moveStarted: 'Move started',
     movingTo: 'On its way to {{network}}',
@@ -57,6 +65,11 @@ const t = {
     moveMost: 'You can move {{least}} to {{most}} USDC at once for now.',
     moveOn: 'To send or move it on from {{network}} later, you need a little {{coin}} there.',
     moveLate: 'This takes longer than usual. Circle can still deliver it.',
+    moveLateIntents: 'This takes longer than usual. NEAR Intents delivers it or sends it back.',
+    stuckTitle: 'USDC to {{network}} is late',
+    stuckNote:
+        'NEAR Intents has {{amount}} USDC of this move. It delivers it, or sends it back to the account it came from. You can follow it there, and its help can find the move with this address: {{deposit}}',
+    stuckLink: 'Follow it at NEAR Intents',
     lateTitle: 'USDC from {{network}} is late',
     lateNote:
         'At least {{amount}} USDC is on its way to you. Circle can still deliver it. You can also do it yourself, for a network fee in {{coin}}.',

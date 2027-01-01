@@ -68,6 +68,14 @@ const tera = 10n ** 12n;
 const gas = { transfer: 15n * tera, register: 10n * tera, other: 15n * tera };
 // The network reserves at least this price for each unit.
 const lowestPrice = 10n ** 9n;
+/** The price of a unit of gas, and what it costs to register an account for USDC. */
+async function readPrices(network: NearNetwork) {
+    const [{ gas_price: now }, bounds] = await Promise.all([
+        rpc<{ gas_price: string }>(network, 'gas_price', [null]),
+        view<{ min: string }>(network, 'storage_balance_bounds', {}),
+    ]);
+    return { price: BigInt(now) > lowestPrice ? BigInt(now) : lowestPrice, storage: BigInt(bounds.min) };
+}
 /** Everything that has to hold before the owner can confirm a transfer of USDC. */
 export async function prepareTransfer(
     network: NearNetwork,
@@ -89,12 +97,8 @@ export async function prepareTransfer(
     const registers = !(await canReceive(network, to));
     if (coin === 0n || !(await readKey(network, from)))
         throw new NetworkError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
-    const [{ gas_price: now }, bounds] = await Promise.all([
-        rpc<{ gas_price: string }>(network, 'gas_price', [null]),
-        view<{ min: string }>(network, 'storage_balance_bounds', {}),
-    ]);
-    const price = BigInt(now) > lowestPrice ? BigInt(now) : lowestPrice;
-    const storage = registers ? BigInt(bounds.min) : 0n;
+    const { price, storage: least } = await readPrices(network);
+    const storage = registers ? least : 0n;
     const units = gas.transfer + gas.other + (registers ? gas.register : 0n) + (closed ? gas.other : 0n);
     const fee = units * price + storage + 2n;
     if (coin < fee)
@@ -124,6 +128,31 @@ export async function prepareTransfer(
     return { to, amount, fee, opens: registers, first: closed, sign };
 }
 
+type Part = { to: string; amount: bigint };
+/** Two payments in one transaction: to an address that is new, and the fee of this wallet. Both arrive, or none. */
+export async function prepareDeposit(network: NearNetwork, from: string) {
+    const { chain_id: chain } = await rpc<{ chain_id: string }>(network, 'status', []);
+    if (network.id !== `near:${chain}`) throw new NetworkError('The server belongs to another network.');
+    if (!(await readKey(network, from)))
+        throw new NetworkError(`Moving needs a little ${network.coin} on ${network.name} for the network fee.`);
+    const { price, storage } = await readPrices(network);
+    const sign = async (account: Account, deposit: Part, fee: Part) => {
+        const key = await readKey(network, from);
+        if (!key) throw new NetworkError('The account cannot send at the moment. Try again.');
+        const nonce = key.nonce + 1;
+        const register = {
+            method: 'storage_deposit',
+            args: { account_id: deposit.to, registration_only: true },
+            gas: gas.register,
+            deposit: storage,
+        };
+        const actions = [register, ...[deposit, fee].map((p) => transferCall(p.to, p.amount, gas.transfer))];
+        const to = network.contract;
+        return { ...signNearTransaction({ from, to, nonce, blockHash: key.block_hash, actions }, account), nonce };
+    };
+    return { cost: (gas.register + 2n * gas.transfer + gas.other) * price + storage + 2n, sign };
+}
+
 const send = (network: NearNetwork, raw: string, until: 'NONE' | 'INCLUDED') =>
     rpc<unknown>(network, 'send_tx', { signed_tx_base64: raw, wait_until: until });
 export async function broadcast(network: NearNetwork, { first, raw }: Pick<SentTransfer, 'first' | 'raw'>) {
@@ -133,7 +162,7 @@ export async function broadcast(network: NearNetwork, { first, raw }: Pick<SentT
 }
 type Result = { final_execution_status: string; status?: Record<string, unknown> };
 /** Ask for a transaction, also where old blocks are kept. Undefined if it is unknown in both places. */
-async function find(network: NearNetwork, { hash, from }: SentTransfer) {
+async function find(network: NearNetwork, { hash, from }: Pick<SentTransfer, 'hash' | 'from'>) {
     const params = { tx_hash: hash, sender_account_id: from, wait_until: 'NONE' };
     const look = (at: NearNetwork) =>
         rpc<Result>(at, 'tx', params).catch((e) => {
@@ -141,6 +170,11 @@ async function find(network: NearNetwork, { hash, from }: SentTransfer) {
             throw e;
         });
     return (await look(network)) ?? look(archive(network));
+}
+/** Whether a transaction went through. The server finds it by its name, whoever sent it. */
+export async function wentThrough(network: NearNetwork, hash: string, from: string) {
+    const found = await find(network, { hash, from });
+    return found?.final_execution_status === 'FINAL' && !('Failure' in (found.status ?? {}));
 }
 export async function follow(network: NearNetwork, t: SentTransfer): Promise<SentTransfer['status']> {
     const result = ({ final_execution_status: done, status = {} }: Result) => {

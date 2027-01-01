@@ -1,4 +1,5 @@
 import { encodeCall, fromHex, parseAddress, signTransaction } from '@shared/evm/signing';
+import { isKeyAccount } from '@shared/near/wire';
 import {
     burnMessage,
     isSolanaAddress,
@@ -8,6 +9,9 @@ import {
     tokenAccountOf,
 } from '@shared/solana/wire';
 import * as evm from './evm';
+import { LARGEST_BY_INTENTS, prepareIntents, readState, tellService, viaIntents } from './intents';
+import { treasuryOnNear } from './intentsConfig';
+import * as near from './near';
 import {
     Account,
     EvmNetwork,
@@ -25,7 +29,8 @@ import { exclusive, loadMoves, loadSent, saveMoves } from './store';
 
 /**
  * Move USDC to the same owner on another network. Circle takes it back on the first network and issues it on the other
- * one (CCTP). Circle also delivers it, so the owner needs no coin there. Only the owner can start this, never an agent.
+ * one (CCTP). Circle also delivers it, so the owner needs no coin there. To and from NEAR, NEAR Intents does it. Only the
+ * owner can start this, never an agent.
  */
 type Service = {
     /** Circle's own number for the network. */
@@ -81,14 +86,15 @@ export const serviceOf = ({ id, name }: Pick<UsdcNetwork, 'id' | 'name'>) => {
     return found;
 };
 export const canMove = (from: UsdcNetwork, to: UsdcNetwork) =>
-    from.id !== to.id && from.test === to.test && !!services[from.id] && !!services[to.id];
+    viaIntents(from, to) || (from.id !== to.id && from.test === to.test && !!services[from.id] && !!services[to.id]);
 /** The fee of this wallet: 0.5%. */
 export const MOVE_FEE_PERCENT = 0.5;
 const feeOf = (amount: bigint) => (amount * BigInt(MOVE_FEE_PERCENT * 100)) / 10000n;
 export const SMALLEST_MOVE = unit;
-/** The most that can move from a network at once, in whole USDC. */
-export const largestMove = ({ id }: UsdcNetwork) => {
-    const largest = services[id]?.largest;
+/** The most that can move between two networks at once, in whole USDC. */
+export const largestMove = (from: UsdcNetwork, to: UsdcNetwork) => {
+    if (viaIntents(from, to)) return LARGEST_BY_INTENTS;
+    const largest = services[from.id]?.largest;
     return largest === undefined ? undefined : largest / unit;
 };
 
@@ -167,14 +173,16 @@ export type PreparedMove = {
     to: string;
     /** Everything that leaves the account. */
     amount: bigint;
-    /** The part for this wallet, and the most for Circle. */
+    /** Whether NEAR Intents brings it there, and not Circle. */
+    byIntents: boolean;
+    /** The part for this wallet, and the most for who delivers it. */
     fee: bigint;
     delivery: bigint;
     /** What arrives at least. */
     least: bigint;
     /** The most that the first network can take, in its coin. */
     coinFee: bigint;
-    sign: (account: Account) => Promise<Signed & { later?: Part }>;
+    sign: (account: Account) => Promise<Signed & { later?: Part; deposit?: string }>;
 };
 export type Move = Signed & {
     source: string;
@@ -186,8 +194,10 @@ export type Move = Signed & {
     delivery: string;
     least: string;
     time: number;
-    /** `delivering`: it left the first network for good, and Circle brings it to the other one. */
-    status: 'sent' | 'delivering' | 'arrived' | 'failed' | 'replaced';
+    /** `delivering`: it left the first network for good. `returned`: NEAR Intents could not deliver it, and sent it back. */
+    status: 'sent' | 'delivering' | 'arrived' | 'returned' | 'failed' | 'replaced';
+    /** The address of NEAR Intents for this move. Circle does the moves without one. */
+    deposit?: string;
     /** The fee, if it needs a transaction of its own. */
     later?: Part;
     /** The owner delivers it, because Circle did not. */
@@ -200,7 +210,7 @@ export const isUnderway = (m: Move, network: UsdcNetwork, address: string) =>
     (m.source === network.id && m.from === address && (m.status === 'sent' || m.later?.status === 'sent')) ||
     (m.target === network.id && m.to === address && m.claim?.status === 'sent');
 
-type Plan = Omit<PreparedMove, 'coinFee' | 'sign'> & { burn: bigint; recipient: string; hook: string };
+type Plan = Omit<PreparedMove, 'coinFee' | 'sign' | 'byIntents'> & { burn: bigint; recipient: string; hook: string };
 // What is not used is not paid. The networks use at most 40,000, 142,000 and 63,000.
 const gasFor = { approve: 70000n, burn: 220000n, fee: 90000n };
 async function onEvm(network: EvmNetwork, plan: Plan, held: bigint) {
@@ -292,6 +302,14 @@ async function onSolanaSide(network: SolanaNetwork, plan: Plan, held: bigint) {
     return { coinFee, sign };
 }
 
+const isAddressOn = ({ kind }: UsdcNetwork, address: string) => {
+    if (kind === 'near') return isKeyAccount(address);
+    return kind === 'solana' ? isSolanaAddress(address) : parseAddress(address) === address;
+};
+const readBalance = (network: UsdcNetwork, address: string) => {
+    if (network.kind === 'near') return near.getBalance(network, address);
+    return network.kind === 'solana' ? onSolana.getBalance(network, address) : evm.getBalance(network, address);
+};
 /** Everything that has to hold before the owner can confirm. `to` is always an account of the same owner. */
 export async function prepareMove(
     source: UsdcNetwork,
@@ -300,21 +318,27 @@ export async function prepareMove(
     to: string,
     amount: bigint
 ): Promise<PreparedMove> {
-    const [here, there] = [serviceOf(source), serviceOf(target)];
     if (!canMove(source, target)) throw new NetworkError('Choose another network.');
-    if (target.kind === 'solana' ? !isSolanaAddress(to) : parseAddress(to) !== to)
-        throw new NetworkError('This is not a valid address.');
+    if (!isAddressOn(target, to)) throw new NetworkError('This is not a valid address.');
     if (amount < SMALLEST_MOVE) throw new NetworkError('The smallest amount is 1 USDC.');
-    if (here.largest && amount > here.largest)
-        throw new NetworkError(`For now you can move at most ${here.largest / unit} USDC at once.`);
-    if (source.kind === 'near' || target.kind === 'near') throw new NetworkError('Choose another network.');
-    const opens = target.kind === 'solana' && !(await onSolana.canReceive(target, to));
-    const held = await (source.kind === 'solana' ? onSolana.getBalance(source, from) : evm.getBalance(source, from));
+    const largest = largestMove(source, target);
+    if (largest !== undefined && amount > largest * unit)
+        throw new NetworkError(`For now you can move at most ${largest} USDC at once.`);
+    const held = await readBalance(source, from);
     if (held.usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
     if (held.coin === 0n)
         throw new NetworkError(`Moving needs a little ${source.coin} on ${source.name} for the network fee.`);
     const fee = feeOf(amount);
     const burn = amount - fee;
+    if (viaIntents(source, target)) {
+        const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;
+        const order = { source, target, from, to, amount: burn, fee, treasury };
+        const { least, coinFee, sign } = await prepareIntents(order, held);
+        return { source, target, from, to, amount, byIntents: true, fee, delivery: burn - least, least, coinFee, sign };
+    }
+    if (source.kind === 'near' || target.kind === 'near') throw new NetworkError('Choose another network.');
+    const [here, there] = [serviceOf(source), serviceOf(target)];
+    const opens = target.kind === 'solana' && !(await onSolana.canReceive(target, to));
     const { most: delivery } = await priceOf(here, there, burn, opens);
     if (delivery * 2n > burn)
         throw new NetworkError('The delivery costs more than half of this. Move a larger amount.');
@@ -340,6 +364,7 @@ export async function prepareMove(
         from,
         to,
         amount,
+        byIntents: false,
         fee,
         delivery,
         least: plan.least,
@@ -355,7 +380,7 @@ export async function prepareMove(
 
 const broadcast = async (network: UsdcNetwork, { first, raw }: Signed) => {
     if (network.kind === 'solana') return onSolana.broadcast(network, raw);
-    if (network.kind !== 'evm') return undefined;
+    if (network.kind === 'near') return near.broadcast(network, { raw });
     if (first) await evm.broadcast(network, first).catch(() => undefined);
     return evm.broadcast(network, raw);
 };
@@ -409,12 +434,10 @@ export async function readMessage(source: UsdcNetwork, hash: string): Promise<Ci
     if (!response.ok) return undefined;
     return ((await response.json()) as { messages?: CircleMessage[] }).messages?.[0];
 }
-/** The transaction that delivered a move, once the other network has it. */
-async function findArrival(source: UsdcNetwork, target: UsdcNetwork, hash: string) {
-    const found = await readMessage(source, hash);
-    const arrival = found?.destinationMintTxHash ?? found?.forwardTxHash;
+/** Whoever delivers says where to look. Only the network itself says that it arrived. */
+async function confirmArrival(target: UsdcNetwork, to: string, arrival: unknown) {
     if (typeof arrival !== 'string' || !/^[0-9a-zA-Z]{40,100}$/.test(arrival)) return undefined;
-    // Circle says where to look. Only the network itself says that it arrived.
+    if (target.kind === 'near') return (await near.wentThrough(target, arrival, to)) ? arrival : undefined;
     if (target.kind === 'solana') {
         const { value } = await rpc<{ value: ({ err: unknown; confirmationStatus: string | null } | null)[] }>(
             target,
@@ -427,10 +450,29 @@ async function findArrival(source: UsdcNetwork, target: UsdcNetwork, hash: strin
     const receipt = await rpc<{ status: string } | null>(target, 'eth_getTransactionReceipt', [arrival]);
     return receipt && evm.number(receipt.status) === 1n ? arrival : undefined;
 }
+/** What became of a move that left the first network. */
+async function findEnd(source: UsdcNetwork, target: UsdcNetwork, move: Move): Promise<Partial<Move> | undefined> {
+    if (move.deposit) {
+        const state = await readState(target, move.deposit);
+        // Nothing was delivered, so there is no fee.
+        if (state?.returned) return { status: 'returned', later: undefined };
+        const hashes = state?.arrived ? state.hashes.slice(0, 3) : [];
+        const seen = await Promise.all(
+            hashes.map((hash) => confirmArrival(target, move.to, hash).catch(() => undefined))
+        );
+        const arrival = seen.find(Boolean);
+        return arrival ? { status: 'arrived', arrival } : undefined;
+    }
+    const found = await readMessage(source, move.hash);
+    const arrival = await confirmArrival(target, move.to, found?.destinationMintTxHash ?? found?.forwardTxHash);
+    return arrival ? { status: 'arrived', arrival } : undefined;
+}
+// The next number of the account belongs to the fee. After this time it is free again, and the fee is not taken.
+const FEE_WAITS = 30 * 60000;
 const followPart = (network: UsdcNetwork, from: string, part: Signed): Promise<SentTransfer['status']> => {
     const sent = { ...part, from } as SentTransfer;
     if (network.kind === 'solana') return onSolana.follow(network, sent);
-    return network.kind === 'evm' ? evm.follow(network, sent) : Promise.resolve('sent');
+    return network.kind === 'near' ? near.follow(network, sent) : evm.follow(network, sent);
 };
 async function step(move: Move): Promise<Move> {
     const [source, target] = [usdcNetworkOf(move.source), usdcNetworkOf(move.target)];
@@ -440,14 +482,24 @@ async function step(move: Move): Promise<Move> {
         if (move.first && source.kind === 'evm') await evm.broadcast(source, move.first).catch(() => undefined);
         const status = await followPart(source, move.from, move);
         if (status === 'sent') return move;
-        if (status === 'done') return step({ ...move, status: 'delivering' });
+        if (status === 'done') {
+            if (move.deposit) await tellService(move.deposit, move.hash);
+            return step({ ...move, status: 'delivering' });
+        }
         // Nothing left the account, so there is no fee.
         return { ...move, status, later: undefined };
     }
     let next = move;
-    if (move.later?.status === 'sent') {
-        const status = await followPart(source, move.from, move.later).catch(() => 'sent' as const);
-        next = { ...next, later: { ...move.later, status } };
+    if (move.deposit && move.status === 'delivering') {
+        next = { ...next, ...(await findEnd(source, target, move).catch(() => undefined)) };
+        if (next.status === 'delivering') {
+            if (Date.now() - move.time > FEE_WAITS) next = { ...next, later: undefined };
+            return next;
+        }
+    }
+    if (next.later?.status === 'sent') {
+        const status = await followPart(source, move.from, next.later).catch(() => 'sent' as const);
+        next = { ...next, later: { ...next.later, status } };
     }
     if (move.claim?.status === 'sent') {
         const status = await followPart(target, move.to, move.claim).catch(() => 'sent' as const);
@@ -455,8 +507,7 @@ async function step(move: Move): Promise<Move> {
         if (status === 'done') next = { ...next, status: 'arrived', arrival: move.claim.hash };
     }
     if (next.status === 'delivering') {
-        const arrival = await findArrival(source, target, move.hash).catch(() => undefined);
-        if (arrival) next = { ...next, status: 'arrived', arrival };
+        next = { ...next, ...(await findEnd(source, target, move).catch(() => undefined)) };
     }
     return next;
 }
@@ -474,5 +525,7 @@ export const followMoves = () =>
 /** The moves that left or reach an account. */
 export const movesOf = async (network: UsdcNetwork, address: string) =>
     (await loadMoves()).filter(
-        (m) => (m.source === network.id && m.from === address) || (m.target === network.id && m.to === address)
+        (m) =>
+            (m.source === network.id && m.from === address) ||
+            (m.target === network.id && m.to === address && m.status !== 'returned')
     );

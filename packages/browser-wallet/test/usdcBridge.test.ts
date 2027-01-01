@@ -242,7 +242,7 @@ test('the calls are the same as with the usual libraries', () => {
     expect(Buffer.from(message).toString('hex')).toBe(vectors.solana);
 });
 
-test('test money and real money never meet, and NEAR has no moves', async () => {
+test('test money and real money never meet, and NEAR has no moves with test money', async () => {
     const list = [baseSepolia, xdcApothem, solanaDevnet, nearTestnet, base, xdc, solana];
     const pairs = list.flatMap((a) => list.filter((b) => canMove(a, b)).map((b) => `${a.name} > ${b.name}`));
     expect(pairs).toEqual([
@@ -260,10 +260,15 @@ test('test money and real money never meet, and NEAR has no moves', async () => 
         'Solana > XDC Network',
     ]);
     await expect(prepareMove(baseSepolia, xdc, owner.address, owner.address, 5_000_000n)).rejects.toThrow('another');
-    await expect(prepareMove(baseSepolia, nearTestnet, owner.address, 'a', 5_000_000n)).rejects.toThrow('yet');
+    await expect(prepareMove(baseSepolia, nearTestnet, owner.address, 'a', 5_000_000n)).rejects.toThrow('another');
     expect(fetch).not.toHaveBeenCalled();
     expect(list.every((n) => usdcNetworkOf(n.id) === n)).toBe(true);
-    expect([baseSepolia, base, xdc, solana].map(largestMove)).toEqual([undefined, 100n, 100n, 100n]);
+    expect([baseSepolia, base, xdc, solana].map((n) => largestMove(n, n.test ? xdcApothem : xdc))).toEqual([
+        undefined,
+        100n,
+        100n,
+        100n,
+    ]);
     expect([base, xdc, baseSepolia, solana].map(canClaim)).toEqual([true, true, true, false]);
 });
 

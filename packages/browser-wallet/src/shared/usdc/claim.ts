@@ -59,7 +59,7 @@ export function claimCall(message: string, attestation: string) {
 /** Everything that has to hold before the owner can deliver a move. */
 export async function prepareClaim(move: Move): Promise<PreparedClaim> {
     const [source, target] = [usdcNetworkOf(move.source), usdcNetworkOf(move.target)];
-    if (!source || !target || !canClaim(target) || move.status !== 'delivering')
+    if (!source || !target || !canClaim(target) || move.deposit || move.status !== 'delivering')
         throw new NetworkError('This cannot be delivered from here.');
     const [here, there] = [serviceOf(source), serviceOf(target)];
     const transmitter = there.transmitter as string;

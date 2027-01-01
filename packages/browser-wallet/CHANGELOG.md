@@ -2,6 +2,12 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.2
+
+### Added
+
+-   Move real USDC between NEAR and Base or Solana, at most 20 USDC at once for now. Circle does not deliver to or from NEAR, so NEAR Intents does it. It holds the USDC while it is on its way, and sends it back if it cannot deliver it. The wallet pays only to an address that NEAR Intents signed for exactly this amount and your own accounts.
+
 ## 0.9.1
 
 ### Added

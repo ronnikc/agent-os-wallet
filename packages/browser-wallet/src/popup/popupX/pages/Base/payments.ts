@@ -43,6 +43,7 @@ export function paymentsOf(
             sent: t('moveStarted'),
             delivering: out ? t('movingTo', other) : t('movingFrom', other),
             arrived: out ? t('movedTo', other) : t('movedFrom', other),
+            returned: t('moveReturned'),
             failed: t('status.failed'),
             replaced: t('status.replaced'),
         }[m.status];
@@ -52,7 +53,7 @@ export function paymentsOf(
             hash: m.arrival && !out ? m.arrival : m.hash,
             time: m.time,
             title,
-            other: t(isLate(m) ? 'moveLate' : 'ownAccount'),
+            other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : t('ownAccount'),
             amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
             out,
             isMove: true,
