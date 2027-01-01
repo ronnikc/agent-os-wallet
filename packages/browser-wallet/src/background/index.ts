@@ -53,6 +53,7 @@ import {
     web3IdAddCredentialFinishHandler,
 } from './web3Id';
 import agentRelayHandler from './agent-relay';
+import './usdc-moves';
 import agentWalletHandler from './agent-wallet';
 import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys } from './memory-store';
 

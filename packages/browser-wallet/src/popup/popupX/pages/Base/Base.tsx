@@ -20,27 +20,39 @@ import {
     Account as UsdcAccount,
     agentIndex,
     Balance,
+    canMove,
     deriveAccount,
     chainLink,
     findHistory,
     firstAgentPayer,
+    followMoves,
     followTransfers,
     getBalance,
     loadHistory,
     loadTransfers,
+    Move,
+    MOVE_FEE_PERCENT,
     Movement,
+    movesOf,
+    PreparedMove,
     PreparedTransfer,
+    prepareMove,
     prepareTransfer,
+    sendMove,
     sendTransfer,
     SentTransfer,
     USDC_DECIMALS,
     UsdcNetwork,
+    usdcNetworkOf,
     usdcNetworks,
 } from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
+import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
 
 const REFRESH = 8000;
+// After this a move takes longer than usual.
+const LATE = 30 * 60000;
 const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
 // A fee is rounded up, so that the screen never shows less than what can be taken.
 function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) {
@@ -56,15 +68,22 @@ const dateOf = (time: number) =>
 
 /** Every Concordium account has USDC accounts of its own. An agent pays from those of its Concordium account. */
 type Holder = { name: string; index: number; isAgent: boolean; account: UsdcAccount };
-type ViewProps = { network: UsdcNetwork; holders: Holder[]; selected: number };
-function Account({ network, holders, selected }: ViewProps) {
+type ViewProps = {
+    network: UsdcNetwork;
+    holders: Holder[];
+    selected: number;
+    /** The address of the same holder on another network. */
+    addressOn: (other: UsdcNetwork, index: number) => string;
+    targets: UsdcNetwork[];
+};
+function Account({ network, holders, selected, addressOn, targets }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
     // The page of an agent leads straight to the account that the owner should fill.
     const state = useLocation().state as { receive?: string } | null;
     const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
     const [holder, setHolder] = useState(asked < 0 ? selected : asked);
-    const [view, setView] = useState<'overview' | 'receive' | 'send'>(asked < 0 ? 'overview' : 'receive');
+    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move'>(asked < 0 ? 'overview' : 'receive');
     const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
     const [found, setFound] = useState<Movement[]>([]);
@@ -72,26 +91,33 @@ function Account({ network, holders, selected }: ViewProps) {
     const [to, setTo] = useState('');
     const [amount, setAmount] = useState('');
     const [prepared, setPrepared] = useState<PreparedTransfer>();
+    const [moves, setMoves] = useState<Move[]>([]);
+    const [target, setTarget] = useState<UsdcNetwork | undefined>(targets[0]);
+    const [move, setMove] = useState<PreparedMove>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const { account, isAgent, name: holderName } = holders[holder];
+    const { account, isAgent, index, name: holderName } = holders[holder];
     // The owner fills the agents, and takes money back.
     const others = holders.filter((h, i) => i !== holder && !(isAgent && h.isAgent));
 
     const refresh = useCallback(async () => {
         const sent = await followTransfers(network, account.address);
-        return { sent, held: await getBalance(network, account.address) };
+        await followMoves();
+        const moved = await movesOf(network, account.address);
+        return { sent, moved, held: await getBalance(network, account.address) };
     }, [network, account.address]);
     useEffect(() => {
         let active = true;
         let timer: ReturnType<typeof setTimeout>;
         setBalance(undefined);
         loadTransfers(network, account.address).then((sent) => active && setTransfers(sent));
+        movesOf(network, account.address).then((moved) => active && setMoves(moved));
         const load = () =>
             refresh()
-                .then(({ sent, held }) => {
+                .then(({ sent, moved, held }) => {
                     if (!active) return;
                     setTransfers(sent);
+                    setMoves(moved);
                     setBalance(held);
                     setError('');
                 })
@@ -132,34 +158,70 @@ function Account({ network, holders, selected }: ViewProps) {
             active = false;
         };
     }, [network, account.address, held]);
+    const nameOf = (id: string) => usdcNetworkOf(id)?.name ?? id;
+    // A move is one line, although it is up to three transactions.
+    const ofMoves = moves.flatMap((m) => [m.hash, m.arrival, m.later?.hash]);
+    const moveLine = (m: Move) => {
+        const out = m.source === network.id && m.from === account.address;
+        const other = { network: nameOf(out ? m.target : m.source) };
+        const title = {
+            sent: t('moveStarted'),
+            delivering: out ? t('movingTo', other) : t('movingFrom', other),
+            arrived: out ? t('movedTo', other) : t('movedFrom', other),
+            failed: t('status.failed'),
+            replaced: t('status.replaced'),
+        }[m.status];
+        const late = m.status === 'delivering' && Date.now() - m.time > LATE;
+        return {
+            key: m.hash,
+            network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
+            hash: m.arrival && !out ? m.arrival : m.hash,
+            time: m.time,
+            title,
+            other: t(late ? 'moveLate' : 'ownAccount'),
+            amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
+        };
+    };
     const payments = [
+        ...moves.map(moveLine),
         // What the chain confirms replaces the own record of the same payment.
         ...transfers
             .filter(({ hash }) => !found.some((f) => f.hash === hash))
             .map((sent) => ({
                 key: sent.hash,
+                network,
                 hash: sent.hash,
                 time: sent.time,
                 title: t(`status.${sent.status}`),
                 other: t('toShort', { address: short(sent.to) }),
                 amount: `−${usdc(sent.amount)} USDC`,
             })),
-        ...found.map(({ id, hash, time, out, other, amount: moved }) => ({
-            key: id,
-            hash,
-            time,
-            title: t(out ? 'status.done' : 'received'),
-            other: t(out ? 'toShort' : 'from', {
-                address:
-                    holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name ?? short(other),
-            }),
-            amount: `${out ? '−' : '+'}${usdc(moved)} USDC`,
-        })),
+        ...found
+            .filter(({ hash }) => !ofMoves.includes(hash))
+            .map(({ id, hash, time, out, other, amount: moved }) => ({
+                key: id,
+                network,
+                hash,
+                time,
+                title: t(out ? 'status.done' : 'received'),
+                other: t(out ? 'toShort' : 'from', {
+                    address:
+                        holders.find((h) => h.account.address.toLowerCase() === other.toLowerCase())?.name ??
+                        short(other),
+                }),
+                amount: `${out ? '−' : '+'}${usdc(moved)} USDC`,
+            })),
     ].sort((a, b) => b.time - a.time);
 
     const leave = () => {
         setView('overview');
         setPrepared(undefined);
+        setMove(undefined);
+        setError('');
+    };
+    const back = () => {
+        setPrepared(undefined);
+        setMove(undefined);
         setError('');
     };
     const choose = (next: number) => {
@@ -174,12 +236,26 @@ function Account({ network, holders, selected }: ViewProps) {
         await task().catch((e) => setError(messageOf(e)));
         setBusy(false);
     };
+    const readAmount = () => {
+        if (normalizeTokenAmount(amount, USDC_DECIMALS) === undefined) throw new Error(t('invalidAmount'));
+        return parseTokenAmount(amount, USDC_DECIMALS);
+    };
     const check = () =>
         attempt(async () => {
-            if (normalizeTokenAmount(amount, USDC_DECIMALS) === undefined) throw new Error(t('invalidAmount'));
-            setPrepared(
-                await prepareTransfer(network, account.address, to.trim(), parseTokenAmount(amount, USDC_DECIMALS))
-            );
+            const wanted = readAmount();
+            setPrepared(await prepareTransfer(network, account.address, to.trim(), wanted));
+        });
+    const checkMove = (other: UsdcNetwork) =>
+        attempt(async () => {
+            const wanted = readAmount();
+            setMove(await prepareMove(network, other, account.address, addressOn(other, index), wanted));
+        });
+    const confirmMove = (wanted: PreparedMove) =>
+        attempt(async () => {
+            await sendMove(account, wanted);
+            setMoves(await movesOf(network, account.address));
+            setAmount('');
+            leave();
         });
     const confirm = (transfer: PreparedTransfer) =>
         attempt(async () => {
@@ -216,6 +292,7 @@ function Account({ network, holders, selected }: ViewProps) {
                         <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
                             {balance ? `${usdc(balance.usdc)} USDC` : '…'}
                         </Text.DynamicSize>
+                        {balance && !network.test && <Text.Capture>{`$${usdc(balance.usdc)}`}</Text.Capture>}
                         <Text.Capture>
                             {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
@@ -229,6 +306,13 @@ function Account({ network, holders, selected }: ViewProps) {
                                 onClick={() => setView('receive')}
                             />
                             <Button.IconTile icon={<ArrowUp />} label={t('send')} onClick={() => setView('send')} />
+                            {targets.length > 0 && (
+                                <Button.IconTile
+                                    icon={<Transfer />}
+                                    label={t('move')}
+                                    onClick={() => setView('move')}
+                                />
+                            )}
                         </div>
                         <Card>
                             <Text.Main>{t('activity')}</Text.Main>
@@ -236,7 +320,7 @@ function Account({ network, holders, selected }: ViewProps) {
                                 <a
                                     key={p.key}
                                     className="base-x__transfer"
-                                    href={chainLink(network, 'tx', p.hash)}
+                                    href={chainLink(p.network, 'tx', p.hash)}
                                     target="_blank"
                                     rel="noreferrer"
                                 >
@@ -316,9 +400,74 @@ function Account({ network, holders, selected }: ViewProps) {
                         {problem}
                     </Card>
                 )}
+                {view === 'move' && !move && (
+                    <form
+                        id="base-move"
+                        className="base-x__form"
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            if (target) checkMove(target);
+                        }}
+                    >
+                        <Text.Main>{t('moveWhere')}</Text.Main>
+                        <div className="base-x__roles" role="radiogroup">
+                            {targets.map((other) => (
+                                <button
+                                    key={other.id}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={other.id === target?.id}
+                                    onClick={() => setTarget(other)}
+                                >
+                                    {other.name}
+                                </button>
+                            ))}
+                        </div>
+                        <Input
+                            label={t('amount')}
+                            name="amount"
+                            value={amount}
+                            onChange={(e) => setAmount(e.currentTarget.value)}
+                        />
+                        <Text.Capture>{t('moveNote', { name: holderName, percent: MOVE_FEE_PERCENT })}</Text.Capture>
+                        {problem}
+                    </form>
+                )}
+                {view === 'move' && move && (
+                    <Card className="base-x__review">
+                        <Text.Capture>{t('arrives', { network: move.target.name })}</Text.Capture>
+                        <Text.HeadingBig>{`${usdc(move.least)} USDC`}</Text.HeadingBig>
+                        <Card.RowDetails title={t('leaves')} value={`${usdc(move.amount)} USDC`} />
+                        <Card.RowDetails
+                            title={t('moveFee', { percent: MOVE_FEE_PERCENT })}
+                            value={`${usdc(move.fee)} USDC`}
+                        />
+                        <Card.RowDetails title={t('delivery')} value={`${usdc(move.delivery)} USDC`} />
+                        <Card.RowDetails
+                            title={t('fee')}
+                            value={t('feeValue', {
+                                amount: coinRounded(network, move.coinFee, true),
+                                coin: network.coin,
+                            })}
+                        />
+                        <Card.RowDetails title={t('moveTo', { name: holderName })} value={move.to} />
+                        <Text.Capture>{t('moveFinal')}</Text.Capture>
+                        {problem}
+                    </Card>
+                )}
             </Page.Main>
             {view !== 'overview' && (
                 <Page.Footer>
+                    {view === 'move' && !move && (
+                        <Button.Main type="submit" form="base-move" label={t('check')} disabled={busy} />
+                    )}
+                    {view === 'move' && move && (
+                        <Button.Main
+                            label={t('moveConfirm', { amount: usdc(move.amount), network: move.target.name })}
+                            onClick={() => confirmMove(move)}
+                            disabled={busy}
+                        />
+                    )}
                     {view === 'send' && !prepared && (
                         <Button.Main type="submit" form="base-send" label={t('check')} disabled={busy} />
                     )}
@@ -331,8 +480,8 @@ function Account({ network, holders, selected }: ViewProps) {
                     )}
                     <Button.Main
                         variant="secondary"
-                        label={t(prepared ? 'back' : 'close')}
-                        onClick={prepared ? () => setPrepared(undefined) : leave}
+                        label={t(prepared || move ? 'back' : 'close')}
+                        onClick={prepared || move ? back : leave}
                         disabled={busy}
                     />
                 </Page.Footer>
@@ -387,8 +536,17 @@ export default function Base() {
         undefined,
         [seed, network, current, credentials]
     );
-    if (network && holders?.id === `${network.id}:${current}`)
-        return <Account key={holders.id} network={network} holders={holders.list} selected={holders.selected} />;
+    if (network && seed && holders?.id === `${network.id}:${current}`)
+        return (
+            <Account
+                key={holders.id}
+                network={network}
+                holders={holders.list}
+                selected={holders.selected}
+                addressOn={(other, index) => deriveAccount(other, seed, index).address}
+                targets={networks.filter((other) => canMove(network, other))}
+            />
+        );
     return (
         <Page className="base-x">
             <Page.Top heading="USDC" />

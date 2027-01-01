@@ -2,9 +2,9 @@ import { encodeCall, parseAddress, signTransaction } from '@shared/evm/signing';
 import { Account, Balance, EvmNetwork, NetworkError, PreparedTransfer, rpc, SentTransfer } from './network';
 
 const gasOracle = '0x420000000000000000000000000000000000000F';
-const signedSize = 250n;
+export const signedSize = 250n;
 
-function number(value: unknown): bigint {
+export function number(value: unknown): bigint {
     if (typeof value !== 'string' || !/^0x[0-9a-f]{1,64}$/i.test(value)) throw new NetworkError('Unreadable answer.');
     return BigInt(value);
 }
@@ -44,6 +44,24 @@ export const latestBlock = (network: EvmNetwork) => readBlock(network, 'latest')
 /** The newest block that can no longer change, with its time in seconds. */
 export const finalBlock = (network: EvmNetwork) => readBlock(network, 'finalized');
 
+/** What the next transactions of an account cost. `sizes` are their lengths in bytes. */
+export async function readCosts(network: EvmNetwork, from: string, ...sizes: bigint[]) {
+    const [nonce, tip, last, ...layerOne] = await Promise.all([
+        rpc(network, 'eth_getTransactionCount', [from, 'pending']).then(number),
+        rpc(network, 'eth_maxPriorityFeePerGas', []).then(number),
+        rpc<{ baseFeePerGas: string }>(network, 'eth_getBlockByNumber', ['latest', false]),
+        ...sizes.map((size) =>
+            network.layerTwo ? call(network, gasOracle, encodeCall('getL1FeeUpperBound(uint256)', size)) : 0n
+        ),
+    ]);
+    const maxFeePerGas = number(last.baseFeePerGas) * 2n + tip;
+    return { nonce: Number(nonce), tip, maxFeePerGas, layerOne: layerOne.reduce((sum, fee) => sum + fee, 0n) };
+}
+export async function requireNetwork(network: EvmNetwork) {
+    if (number(await rpc(network, 'eth_chainId', [])) !== BigInt(network.chainId))
+        throw new NetworkError('The server belongs to another network.');
+}
+
 /** Everything that has to hold before the owner can confirm a transfer of USDC. */
 export async function prepareTransfer(
     network: EvmNetwork,
@@ -57,22 +75,15 @@ export async function prepareTransfer(
     if (to === parseAddress(network.usdc.contract) || /^0x0{40}$/.test(to))
         throw new NetworkError('Money sent to this address is lost.');
     if (amount <= 0n) throw new NetworkError('Enter an amount.');
-    if (number(await rpc(network, 'eth_chainId', [])) !== BigInt(network.chainId))
-        throw new NetworkError('The server belongs to another network.');
+    await requireNetwork(network);
     const { usdc, coin } = await getBalance(network, from);
     if (usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
     const data = encodeCall('transfer(address,uint256)', to, amount);
-    const [nonce, tip, last, layerOne] = await Promise.all([
-        rpc(network, 'eth_getTransactionCount', [from, 'pending']).then(number),
-        rpc(network, 'eth_maxPriorityFeePerGas', []).then(number),
-        rpc<{ baseFeePerGas: string }>(network, 'eth_getBlockByNumber', ['latest', false]),
-        network.layerTwo ? call(network, gasOracle, encodeCall('getL1FeeUpperBound(uint256)', signedSize)) : 0n,
-    ]);
+    const { nonce, tip, maxFeePerGas, layerOne } = await readCosts(network, from, signedSize);
     if (coin === 0n)
         throw new NetworkError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
     const used = number(await rpc(network, 'eth_estimateGas', [{ from, to: network.usdc.contract, data }]));
     const gas = (used * 12n) / 10n;
-    const maxFeePerGas = number(last.baseFeePerGas) * 2n + tip;
     const fee = gas * maxFeePerGas + layerOne;
     if (coin < fee)
         throw new NetworkError(`There is not enough ${network.coin} on ${network.name} for the network fee.`);
@@ -80,7 +91,7 @@ export async function prepareTransfer(
         ...signTransaction(
             {
                 chainId: network.chainId,
-                nonce: Number(nonce),
+                nonce,
                 maxFeePerGas,
                 maxPriorityFeePerGas: tip,
                 gas,
@@ -90,7 +101,7 @@ export async function prepareTransfer(
             },
             privateKey
         ),
-        nonce: Number(nonce),
+        nonce,
     });
     return { to, amount, fee, sign };
 }

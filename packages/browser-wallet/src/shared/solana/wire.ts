@@ -71,16 +71,18 @@ const systemProgram = '11111111111111111111111111111111';
 const budgetProgram = 'ComputeBudget111111111111111111111111111111';
 const memoProgram = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 
-/** The one standard account that holds a token for an owner. */
-export function tokenAccountOf(owner: string, mint: string) {
-    const program = fromBase58(associatedProgram);
-    const seeds = concat(fromBase58(owner), fromBase58(tokenProgram), fromBase58(mint));
+/** An address that belongs to a program, and that no key can sign for. */
+function programAddress(program: string, ...seeds: Bytes[]) {
     for (let bump = 255; bump >= 0; bump -= 1) {
-        const address = toBase58(sha256(concat(seeds, [bump], program, utf8('ProgramDerivedAddress'))));
+        const end = [[bump], fromBase58(program), utf8('ProgramDerivedAddress')];
+        const address = toBase58(sha256(concat(...seeds, ...end)));
         if (!isKeyAddress(address)) return address;
     }
-    throw new Error('This account has no token account.');
+    throw new Error('This account does not exist.');
 }
+/** The one standard account that holds a token for an owner. */
+export const tokenAccountOf = (owner: string, mint: string) =>
+    programAddress(associatedProgram, fromBase58(owner), fromBase58(tokenProgram), fromBase58(mint));
 
 function littleEndian(value: bigint, size: number) {
     if (value < 0n || value >= 1n << BigInt(size * 8)) throw new Error('Number out of range');
@@ -144,14 +146,28 @@ export type SolanaTransfer = {
     units: number;
     microLamportsPerUnit: bigint;
 };
+const budget = (units: number, microLamportsPerUnit: bigint): Instruction[] => [
+    { program: budgetProgram, accounts: [], data: concat([2], littleEndian(BigInt(units), 4)) },
+    { program: budgetProgram, accounts: [], data: concat([3], littleEndian(microLamportsPerUnit, 8)) },
+];
+type TokenTransfer = Pick<SolanaTransfer, 'from' | 'to' | 'mint' | 'amount' | 'decimals'>;
+const transfer = (t: TokenTransfer): Instruction => ({
+    program: tokenProgram,
+    accounts: [
+        { address: tokenAccountOf(t.from, t.mint), writable: true },
+        { address: t.mint },
+        { address: tokenAccountOf(t.to, t.mint), writable: true },
+        { address: t.from, signer: true },
+    ],
+    data: concat([12], littleEndian(t.amount, 8), [t.decimals]),
+});
 /** One exact transfer between two standard token accounts, and nothing else that could move money. */
 export function transferMessage(t: SolanaTransfer): Bytes {
-    const [source, target] = [tokenAccountOf(t.from, t.mint), tokenAccountOf(t.to, t.mint)];
     const open: Instruction = {
         program: associatedProgram,
         accounts: [
             { address: t.feePayer, signer: true, writable: true },
-            { address: target, writable: true },
+            { address: tokenAccountOf(t.to, t.mint), writable: true },
             { address: t.to },
             { address: t.mint },
             { address: systemProgram },
@@ -160,32 +176,105 @@ export function transferMessage(t: SolanaTransfer): Bytes {
         data: new Uint8Array([1]),
     };
     return compile(t.feePayer, t.blockhash, [
-        { program: budgetProgram, accounts: [], data: concat([2], littleEndian(BigInt(t.units), 4)) },
-        { program: budgetProgram, accounts: [], data: concat([3], littleEndian(t.microLamportsPerUnit, 8)) },
+        ...budget(t.units, t.microLamportsPerUnit),
         ...(t.open ? [open] : []),
-        {
-            program: tokenProgram,
-            accounts: [
-                { address: source, writable: true },
-                { address: t.mint },
-                { address: target, writable: true },
-                { address: t.from, signer: true },
-            ],
-            data: concat([12], littleEndian(t.amount, 8), [t.decimals]),
-        },
+        transfer(t),
         ...(t.memo ? [{ program: memoProgram, accounts: [], data: utf8(t.memo) }] : []),
     ]);
 }
 
+// Circle's programs are the same on both networks: https://developers.circle.com/cctp/references/solana-programs
+const messengerProgram = 'CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe';
+const transmitterProgram = 'CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC';
+export type SolanaBurn = {
+    from: string;
+    mint: string;
+    decimals: number;
+    blockhash: string;
+    units: number;
+    microLamportsPerUnit: bigint;
+    /** What Circle takes from this account, to issue it on the other network. */
+    amount: bigint;
+    /** The most that Circle keeps of it. */
+    maxFee: bigint;
+    /** Circle's number for the other network. */
+    domain: number;
+    /** The account on the other network, as 32 bytes. */
+    recipient: Bytes;
+    finality: number;
+    hook: Bytes;
+    /** A new account that keeps the message for Circle. It signs once. */
+    event: string;
+    /** The fee of this wallet. It is paid in the same transaction, so never without the rest. */
+    fee?: { to: string; amount: bigint };
+};
+/** Hand USDC to Circle, who issues it on another network. */
+export function burnMessage(t: SolanaBurn): Bytes {
+    if (t.recipient.length !== 32) throw new Error('This is not a valid address.');
+    const of = (program: string, name: string, ...seeds: Bytes[]) => ({
+        address: programAddress(program, utf8(name), ...seeds),
+    });
+    const mint = fromBase58(t.mint);
+    const burn: Instruction = {
+        program: messengerProgram,
+        accounts: [
+            { address: t.from, signer: true },
+            { address: t.from, signer: true, writable: true },
+            of(messengerProgram, 'sender_authority'),
+            { address: tokenAccountOf(t.from, t.mint), writable: true },
+            of(messengerProgram, 'denylist_account', fromBase58(t.from)),
+            { ...of(transmitterProgram, 'message_transmitter'), writable: true },
+            of(messengerProgram, 'token_messenger'),
+            of(messengerProgram, 'remote_token_messenger', utf8(String(t.domain))),
+            of(messengerProgram, 'token_minter'),
+            { ...of(messengerProgram, 'local_token', mint), writable: true },
+            { address: t.mint, writable: true },
+            { address: t.event, signer: true, writable: true },
+            { address: transmitterProgram },
+            { address: messengerProgram },
+            { address: tokenProgram },
+            { address: systemProgram },
+            of(messengerProgram, '__event_authority'),
+            { address: messengerProgram },
+        ],
+        data: concat(
+            // deposit_for_burn_with_hook
+            [111, 245, 62, 131, 204, 108, 223, 155],
+            littleEndian(t.amount, 8),
+            littleEndian(BigInt(t.domain), 4),
+            t.recipient,
+            // Anyone may deliver it. The recipient is fixed.
+            new Uint8Array(32),
+            littleEndian(t.maxFee, 8),
+            littleEndian(BigInt(t.finality), 4),
+            littleEndian(BigInt(t.hook.length), 4),
+            t.hook
+        ),
+    };
+    return compile(t.from, t.blockhash, [
+        ...budget(t.units, t.microLamportsPerUnit),
+        burn,
+        ...(t.fee ? [transfer({ ...t, ...t.fee })] : []),
+    ]);
+}
+/** A key that is used once and then forgotten. */
+export function newSolanaAccount(): SolanaAccount {
+    const privateKey = ed25519.utils.randomSecretKey();
+    return { address: toBase58(ed25519.getPublicKey(privateKey)), privateKey };
+}
+
 /** Sign a message. If another account pays the fee, its signature stays open as 64 zero bytes. */
-export function signMessage(message: Bytes, { address, privateKey }: SolanaAccount) {
+export function signMessage(message: Bytes, { address, privateKey }: SolanaAccount, second?: SolanaAccount) {
     const signers = Array.from({ length: message[1] }, (_, i) => toBase58(message.slice(5 + 32 * i, 37 + 32 * i)));
     if (message[0] !== 128 || message[4] > 127 || !signers.includes(address) || signers.length > 2)
         throw new Error('This account cannot sign this transaction.');
     const signature = ed25519.sign(message, privateKey);
     const raw = concat(
         [signers.length],
-        ...signers.map((s) => (s === address ? signature : new Uint8Array(64))),
+        ...signers.map((s) => {
+            if (s === address) return signature;
+            return s === second?.address ? ed25519.sign(message, second.privateKey) : new Uint8Array(64);
+        }),
         message
     );
     return { raw: Buffer.from(raw).toString('base64'), signature: toBase58(signature) };
