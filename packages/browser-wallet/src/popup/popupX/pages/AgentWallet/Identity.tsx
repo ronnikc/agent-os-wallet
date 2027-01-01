@@ -484,26 +484,29 @@ export default function Identity(props: Props) {
                 })}
             {isComplete(id) &&
                 seed &&
-                usdcNetworks(registry.genesis).map((chain) => (
-                    <UsdcLink
-                        key={id.key + chain.id}
-                        client={client}
-                        registry={registry}
-                        id={id}
-                        network={chain}
-                        seed={seed}
-                        ownerKey={ownerKey}
-                        owner={label(id.owner)}
-                        cost={cost}
-                        busy={busy}
-                        act={(working, task) =>
-                            run(working, async () => {
-                                await task();
-                                await refresh();
-                            })
-                        }
-                    />
-                ))}
+                // There is no agreed way yet to record a key of NEAR in the registry.
+                usdcNetworks(registry.genesis)
+                    .filter(({ kind }) => kind !== 'near')
+                    .map((chain) => (
+                        <UsdcLink
+                            key={id.key + chain.id}
+                            client={client}
+                            registry={registry}
+                            id={id}
+                            network={chain}
+                            seed={seed}
+                            ownerKey={ownerKey}
+                            owner={label(id.owner)}
+                            cost={cost}
+                            busy={busy}
+                            act={(working, task) =>
+                                run(working, async () => {
+                                    await task();
+                                    await refresh();
+                                })
+                            }
+                        />
+                    ))}
             {isComplete(id) && (
                 <button type="button" disabled={Boolean(busy)} onClick={() => setForm('new')}>
                     Create another Agent ID

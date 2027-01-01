@@ -636,6 +636,43 @@ async function usdcRules() {
     assert.deepEqual([open1.payment, open1.payer], ['c2lnbmVk', sol]);
     await wallet('settle', { id: s1.id, outcome: 'rejected', block });
     assert.equal((await wallet('status', {})).books['sol:USDC'].spent, '0');
+
+    // USDC on NEAR has an account of its own as well. The offer names nobody who pays the network fee.
+    const near = 'ab'.repeat(32);
+    const onNear = {
+        scheme: 'exact',
+        network: 'near:testnet',
+        asset: '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af',
+        amount: '400000',
+        payTo: 'shop.testnet',
+        maxTimeoutSeconds: 60,
+    };
+    const nearRules = { assets: { 'near:USDC': limits }, recipients: ['shop.testnet', 'cd'.repeat(32), shop, seller] };
+    await assert.rejects(allow({ sol, base }, nearRules), /unsupported_asset/);
+    for (const wrong of [base, sol, 'agent.testnet', near.slice(1), near.toUpperCase(), 5])
+        await assert.rejects(allow({ near: wrong }, nearRules), /invalid_address/);
+    await assert.rejects(allow({ near }, { ...nearRules, recipients: [near] }), /invalid_recipients/);
+    await allow({ near, sol: undefined }, nearRules);
+    await assert.rejects(buy('n0', onSolana), /unsupported_offer/);
+    for (const change of [
+        { network: 'near:mainnet' },
+        { asset: '17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1' },
+        { asset: onNear.asset.toUpperCase() },
+        { scheme: 'upto' },
+    ])
+        await assert.rejects(buy('n0', { ...onNear, ...change }), /unsupported_offer/);
+    for (const to of [payTo, shop, seller, near, 'near', 'Shop.testnet', '0xshop.near'])
+        await assert.rejects(buy('n0', { ...onNear, payTo: to }), /invalid_address/);
+    await assert.rejects(buy('n0', { ...onNear, payTo: 'shop2.testnet' }), /recipient_blocked/);
+    await assert.rejects(buy('n0', { ...onNear, amount: '1000001' }), /over_limit/);
+    const n1 = await buy('n1', onNear);
+    assert.deepEqual([n1.network, n1.asset], [onNear.network, 'near:USDC']);
+    const [onBudget] = (await agent('get_budget')).assets;
+    assert.deepEqual([onBudget.network, onBudget.payer, onBudget.tool], [onNear.network, near, 'pay_x402']);
+    await wallet('claim', { id: n1.id, fee: '0' });
+    await wallet('signed', { ...signed, id: n1.id, hash: 'af'.repeat(32) });
+    await wallet('settle', { id: n1.id, outcome: 'not_included', block: null });
+    assert.equal((await wallet('status', {})).books['near:USDC'].spent, '0');
 }
 
 /** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */

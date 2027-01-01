@@ -3,13 +3,34 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { testnet } from '@shared/constants/networkConfiguration';
 import { deriveEvmAccount } from '@shared/evm/signing';
 import { deriveSolanaAccount } from '@shared/solana/wire';
+import { deriveNearAccount } from '@shared/near/wire';
 import * as evm from './evm';
-import { Account, Balance, EvmNetwork, NetworkError, PreparedTransfer, SentTransfer, SolanaNetwork } from './network';
+import * as near from './near';
+import {
+    Account,
+    Balance,
+    EvmNetwork,
+    NearNetwork,
+    NetworkError,
+    PreparedTransfer,
+    SentTransfer,
+    SolanaNetwork,
+} from './network';
 import type { UsdcAsset, UsdcNetwork } from './network';
 import * as solana from './solana';
 
 export { USDC_DECIMALS } from './network';
-export type { Account, Balance, EvmNetwork, PreparedTransfer, SentTransfer, SolanaNetwork, UsdcAsset, UsdcNetwork };
+export type {
+    Account,
+    Balance,
+    EvmNetwork,
+    NearNetwork,
+    PreparedTransfer,
+    SentTransfer,
+    SolanaNetwork,
+    UsdcAsset,
+    UsdcNetwork,
+};
 
 // https://developers.circle.com/stablecoins/usdc-contract-addresses
 export const baseSepolia: EvmNetwork = {
@@ -50,13 +71,26 @@ export const solanaDevnet: SolanaNetwork = {
     explorerSuffix: '?cluster=devnet',
     mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
 };
-const testNetworks: UsdcNetwork[] = [baseSepolia, xdcApothem, solanaDevnet];
+export const nearTestnet: NearNetwork = {
+    kind: 'near',
+    asset: 'near:USDC',
+    id: 'near:testnet',
+    name: 'NEAR Testnet',
+    coin: 'NEAR',
+    coinDecimals: 24,
+    rpc: 'https://rpc.testnet.fastnear.com',
+    archive: 'https://archival-rpc.testnet.fastnear.com',
+    explorer: 'https://testnet.nearblocks.io',
+    explorerTx: 'txns',
+    contract: '3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af',
+};
+const testNetworks: UsdcNetwork[] = [baseSepolia, xdcApothem, solanaDevnet, nearTestnet];
 const none: UsdcNetwork[] = [];
 /** The networks with USDC next to a Concordium network. Mainnet follows after the tests. Always the same list object. */
 export const usdcNetworks = (genesisHash?: string) => (genesisHash === testnet.genesisHash ? testNetworks : none);
 export const isUsdcAsset = (asset: string): asset is UsdcAsset => testNetworks.some((n) => n.asset === asset);
 export const chainLink = (network: UsdcNetwork, kind: 'tx' | 'address', value: string) =>
-    `${network.explorer}/${kind}/${value}${network.explorerSuffix ?? ''}`;
+    `${network.explorer}/${(kind === 'tx' && network.explorerTx) || kind}/${value}${network.explorerSuffix ?? ''}`;
 
 const firstAgent = 'usdcFirstAgentV1';
 /** Before there were several agents, the only one used the second account. Its money and its public link stay there. */
@@ -75,16 +109,29 @@ export async function agentIndex(payer: string) {
     return 1000000 + (a % 127) * 2 ** 24 + b * 2 ** 16 + c * 2 ** 8 + d;
 }
 /** The accounts of this wallet. Base and XDC use the same addresses. */
+const derive = { evm: deriveEvmAccount, solana: deriveSolanaAccount, near: deriveNearAccount };
 export const deriveAccount = ({ kind }: Pick<UsdcNetwork, 'kind'>, seed: string, index = 0): Account =>
-    (kind === 'solana' ? deriveSolanaAccount : deriveEvmAccount)(seed, index);
+    derive[kind](seed, index);
 
-export const getBalance = (network: UsdcNetwork, address: string): Promise<Balance> =>
-    network.kind === 'solana' ? solana.getBalance(network, address) : evm.getBalance(network, address);
+export function getBalance(network: UsdcNetwork, address: string): Promise<Balance> {
+    if (network.kind === 'near') return near.getBalance(network, address);
+    return network.kind === 'solana' ? solana.getBalance(network, address) : evm.getBalance(network, address);
+}
 /** Everything that has to hold before the owner can confirm a transfer of USDC. */
-export const prepareTransfer = (network: UsdcNetwork, from: string, to: string, amount: bigint) =>
-    network.kind === 'solana'
+export function prepareTransfer(network: UsdcNetwork, from: string, to: string, amount: bigint) {
+    if (network.kind === 'near') return near.prepareTransfer(network, from, to, amount);
+    return network.kind === 'solana'
         ? solana.prepareTransfer(network, from, to, amount)
         : evm.prepareTransfer(network, from, to, amount);
+}
+function broadcast(network: UsdcNetwork, sent: SentTransfer): Promise<unknown> {
+    if (network.kind === 'near') return near.broadcast(network, sent);
+    return network.kind === 'solana' ? solana.broadcast(network, sent.raw) : evm.broadcast(network, sent.raw);
+}
+function follow(network: UsdcNetwork, sent: SentTransfer) {
+    if (network.kind === 'near') return near.follow(network, sent);
+    return network.kind === 'solana' ? solana.follow(network, sent) : evm.follow(network, sent);
+}
 
 const storage = 'baseTransfersV1';
 const load = async (): Promise<SentTransfer[]> => (await chrome.storage.local.get(storage))[storage] ?? [];
@@ -110,10 +157,7 @@ export const sendTransfer = (network: UsdcNetwork, account: Account, prepared: P
         };
         await save([sent, ...all]);
         // A refusal or a lost answer is cleared up by `followTransfers`, which asks the chain.
-        await (network.kind === 'solana'
-            ? solana.broadcast(network, sent.raw)
-            : evm.broadcast(network, sent.raw)
-        ).catch(() => undefined);
+        await broadcast(network, sent).catch(() => undefined);
         return sent;
     });
 /** Ask the chain about open transfers, and send the same transaction again if it got lost. */
@@ -123,8 +167,7 @@ export const followTransfers = (network: UsdcNetwork, from: string) =>
         const next = await Promise.all(
             all.map(async (t) => {
                 if (t.network !== network.id || t.from !== from || t.status !== 'sent') return t;
-                const status = await (network.kind === 'solana' ? solana.follow(network, t) : evm.follow(network, t));
-                return { ...t, status };
+                return { ...t, status: await follow(network, t) };
             })
         );
         await save(next);

@@ -51,6 +51,7 @@ import {
     AgentAccounts,
     agentAccounts,
     checkUsdc,
+    openBefore,
     isUsdc,
     paysUsdc,
     Refusal,
@@ -315,7 +316,7 @@ async function round(s: Session) {
         // Whoever approves a payment holds the lock until it is signed. So this one was interrupted before that.
         const stuck = fresh.orders.find((o) => o.status === 'approved');
         if (stuck) await release(agent, stuck, transport);
-        const next = fresh.orders.find((o) => o.status === 'pending');
+        const next = fresh.orders.find((o) => o.status === 'pending' && !openBefore(o, fresh.orders).length);
         if (next) await (isUsdc(next) ? payUsdc : pay)(s, next);
     });
 }
@@ -356,7 +357,7 @@ async function start(agent: string, passcode: string) {
         const client = new ConcordiumGRPCWebClient(network.grpcUrl, network.grpcPort, { timeout: GRPCTIMEOUT });
         const usdc = paysUsdc(grant.rules) ? await agentAccounts(seed, grant.payer) : undefined;
         const used = usdc && usedAccounts(grant.rules, usdc);
-        if (used && (used.base !== grant.base || used.sol !== grant.sol))
+        if (used && (used.base !== grant.base || used.sol !== grant.sol || used.near !== grant.near))
             throw new Error('The account of the agent for USDC is not in this wallet. Save the limits again.');
         const next = { agent, key, usdc, grant, epoch, client, transport, close, sentAt: 0, reportedAt: 0 };
         lastOpen = Date.now();

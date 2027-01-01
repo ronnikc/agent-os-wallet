@@ -11,9 +11,11 @@ import {
     signMessage,
     transferMessage,
 } from '@shared/solana/wire';
+import { parseNearAddress, readDelegate, signDelegate, transferCall } from '@shared/near/wire';
 import { Account, agentIndex, deriveAccount, getBalance, isUsdcAsset, USDC_DECIMALS, usdcNetworks } from '@shared/usdc';
 import { finalBlock, isUsed, latestBlock } from '@shared/usdc/evm';
-import type { EvmNetwork, SolanaNetwork } from '@shared/usdc';
+import * as near from '@shared/usdc/near';
+import type { EvmNetwork, NearNetwork, SolanaNetwork, UsdcNetwork } from '@shared/usdc';
 import { canReceive, newBlockhash, readPayment } from '@shared/usdc/solana';
 import type { LiveGrant, LiveOrder, Outcome } from './live';
 
@@ -29,22 +31,26 @@ export const assetTitle = (genesisHash: string, asset: string) => {
     return network ? `USDC on ${network.name}` : asset;
 };
 
-/** The account of the agent for an asset. Base and XDC use one, and Solana uses another. */
-export const payerOf = (grant: Pick<LiveGrant, 'base' | 'sol'>, asset: string) =>
-    asset === 'sol:USDC' ? grant.sol : grant.base;
-export type AgentAccounts = { evm: Account; solana: Account };
+/** The account of the agent for an asset. Base and XDC use one, and Solana and NEAR have their own. */
+export function payerOf(grant: Pick<LiveGrant, 'base' | 'sol' | 'near'>, asset: string) {
+    if (asset === 'near:USDC') return grant.near;
+    return asset === 'sol:USDC' ? grant.sol : grant.base;
+}
+export type AgentAccounts = { evm: Account; solana: Account; near: Account };
 /** The accounts of the agent that pays CCD from `payer`. */
 export async function agentAccounts(seed: string, payer: string): Promise<AgentAccounts> {
     const index = await agentIndex(payer);
     return {
         evm: deriveAccount({ kind: 'evm' }, seed, index),
         solana: deriveAccount({ kind: 'solana' }, seed, index),
+        near: deriveAccount({ kind: 'near' }, seed, index),
     };
 }
 /** The accounts that the companion needs to know for these limits. */
-export const usedAccounts = ({ assets }: LiveGrant['rules'], { evm, solana }: AgentAccounts) => ({
+export const usedAccounts = ({ assets }: LiveGrant['rules'], { evm, solana, near: onNear }: AgentAccounts) => ({
     ...(['base:USDC', 'xdc:USDC'].some((a) => assets[a]) ? { base: evm.address } : {}),
     ...(assets['sol:USDC'] ? { sol: solana.address } : {}),
+    ...(assets['near:USDC'] ? { near: onNear.address } : {}),
 });
 
 /** What the shop offered, as it arrived. The wallet reads it again itself. */
@@ -60,7 +66,7 @@ const requireThat = (test: unknown, message: string) => {
     if (!test) throw new Error(message);
 };
 
-/** Capital letters have a meaning in addresses of Solana, and not in those of Base and XDC. */
+/** Capital letters have a meaning in addresses of Solana, and not in those of Base and XDC. NEAR has none. */
 const sameUsdcAccount = (a: string, b: string) =>
     a === b || (a.startsWith('0x') && a.toLowerCase() === b.toLowerCase());
 
@@ -120,9 +126,40 @@ function signSolana(network: SolanaNetwork, order: LiveOrder, to: string, accoun
         payment: encode(offer, { transaction: signMessage(message, account).raw }),
     };
 }
+// Servers can be a few blocks apart. A service refuses a permission that is valid for longer than it asked for.
+const BEHIND = 3;
+/**
+ * A payment on NEAR ends every earlier one of the same account that the service did not use yet. So they come one at a
+ * time. The earlier one is used or has expired after a minute or a few.
+ */
+export const openBefore = (order: LiveOrder, orders: LiveOrder[]) =>
+    order.asset === 'near:USDC'
+        ? orders.filter((o) => o.asset === order.asset && o.payer === order.payer && o.status === 'submitted')
+        : [];
+type NearPlace = { nonce: number; lastBlock: number; expiry: number };
+function signNear(network: NearNetwork, order: LiveOrder, to: string, account: Account, place: NearPlace): Signed {
+    const { nonce, lastBlock, expiry } = place;
+    const call = transferCall(to, BigInt(order.amount), 30n * 10n ** 12n);
+    const { hash, raw } = signDelegate(
+        { from: account.address, contract: network.contract, call, nonce, lastBlock },
+        account
+    );
+    return { hash, expiry, payment: encode(order.offer as Offer, { signedDelegateAction: raw }) };
+}
+function placeOnNear({ nonce, block_height: height }: { nonce: number; block_height: number }, accepted: Accepted) {
+    const blocks = Math.min(Math.ceil(Number(accepted.maxTimeoutSeconds)) || 0, LONGEST) - BEHIND;
+    requireThat(blocks >= 20, 'The service gives too little time for this payment.');
+    return {
+        // The network takes numbers that only count up. Time does too, so two payments always differ.
+        nonce: Math.max(nonce + 1, (height - 1) * 1000000 + (Date.now() % 1000000)),
+        lastBlock: height + blocks,
+        // A block takes about 0.6 seconds. Only the number of the last block decides in the end.
+        expiry: Date.now() + blocks * 600,
+    };
+}
 
 /** The offer has to be for the official USDC, and the wallet reads nothing else from it. */
-function checkOffer(network: EvmNetwork | SolanaNetwork, { asset, extra = {} }: Accepted, payer: string) {
+function checkOffer(network: UsdcNetwork, { asset, extra = {} }: Accepted, payer: string) {
     if (network.kind === 'evm')
         return (
             typeof asset === 'string' &&
@@ -130,6 +167,7 @@ function checkOffer(network: EvmNetwork | SolanaNetwork, { asset, extra = {} }: 
             extra.name === network.usdc.name &&
             extra.version === network.usdc.version
         );
+    if (network.kind === 'near') return asset === network.contract;
     const { feePayer, memo, splits, ataCreationRequired, transactionVersions } = extra;
     return (
         asset === network.mint &&
@@ -141,6 +179,10 @@ function checkOffer(network: EvmNetwork | SolanaNetwork, { asset, extra = {} }: 
         !ataCreationRequired &&
         (transactionVersions === undefined || (Array.isArray(transactionVersions) && transactionVersions.includes(0)))
     );
+}
+function contractOf(network: UsdcNetwork) {
+    if (network.kind === 'evm') return network.usdc.contract;
+    return network.kind === 'solana' ? network.mint : network.contract;
 }
 /** Every check that the wallet makes itself, right before it signs. Returns the function that signs this payment. */
 export async function checkUsdc(genesisHash: string, order: LiveOrder, grant: LiveGrant) {
@@ -163,8 +205,8 @@ export async function checkUsdc(genesisHash: string, order: LiveOrder, grant: Li
     const caps = Object.entries(rules.assets).find(([asset]) => asset === order.asset)?.[1];
     if (!caps || caps.decimals !== 6 || order.decimals !== 6 || BigInt(order.amount) > BigInt(caps.per))
         throw new Refusal('This payment is above the limit you approved.', 'over_limit');
-    const parse = network.kind === 'evm' ? parseAddress : parseSolanaAddress;
-    const token = network.kind === 'evm' ? network.usdc.contract : network.mint;
+    const parse = { evm: parseAddress, solana: parseSolanaAddress, near: parseNearAddress }[network.kind];
+    const token = contractOf(network);
     let to: string;
     try {
         to = parse(order.payTo);
@@ -182,32 +224,58 @@ export async function checkUsdc(genesisHash: string, order: LiveOrder, grant: Li
         return account;
     };
     if (network.kind === 'evm') return ({ evm }: AgentAccounts) => signEvm(network, order, to, own(evm));
+    if (network.kind === 'near') {
+        if (!(await near.canReceive(network, to)))
+            throw new Refusal('The recipient has no USDC account on NEAR.', 'unknown_recipient');
+        const key = await near.readKey(network, payer);
+        if (!key)
+            throw new Refusal(
+                'The NEAR account of the agent is not open yet. Send a little NEAR to it once.',
+                'insufficient_funds'
+            );
+        const place = placeOnNear(key, accepted);
+        return (accounts: AgentAccounts) => signNear(network, order, to, own(accounts.near), place);
+    }
     if (!(await canReceive(network, to)))
         throw new Refusal('The recipient has no USDC account on Solana.', 'unknown_recipient');
     const { blockhash } = await newBlockhash(network);
     return ({ solana }: AgentAccounts) => signSolana(network, order, to, own(solana), blockhash);
 }
 
-// The background asks every second, and public servers of Solana limit how often.
-const SOLANA_PAUSE = 4000;
+// The background asks every second, and public servers of Solana and NEAR limit how often.
+const PAUSE = 4000;
 const asked = new Map<string, number>();
-async function readSolanaOutcome(network: SolanaNetwork, order: LiveOrder): Promise<Outcome | undefined> {
-    const { id, hash, expiry, payment, payer } = order;
-    if (!payment || !hash || !expiry || Date.now() - (asked.get(id) ?? 0) < SOLANA_PAUSE) return undefined;
+const isEarly = (id: string) => {
+    if (Date.now() - (asked.get(id) ?? 0) < PAUSE) return true;
     asked.set(id, Date.now());
-    const { payload } = JSON.parse(Buffer.from(payment, 'base64').toString('utf8'));
-    const message = messageOf(payload.transaction);
-    requireThat(messageHash(message) === hash, 'This is not the payment that was signed.');
-    const found = await readPayment(network, payer, message, expiry - SOLANA_TIME, expiry + MARGIN * 1000);
+    return false;
+};
+const outcomeOf = (found: near.Payment): Outcome | undefined => {
     if (!found) return undefined;
     if (found === 'absent') return { outcome: 'not_included', block: null };
     return { outcome: found.ok ? 'finalized' : 'rejected', block: found.block };
+};
+async function readNearOutcome(network: NearNetwork, { id, hash, payment, payer }: LiveOrder) {
+    if (!payment || isEarly(id)) return undefined;
+    const { payload } = JSON.parse(Buffer.from(payment, 'base64').toString('utf8'));
+    const signed = readDelegate(payload.signedDelegateAction);
+    requireThat(signed.hash === hash, 'This is not the payment that was signed.');
+    return outcomeOf(await near.readPayment(network, payer, signed.nonce, signed.lastBlock));
+}
+async function readSolanaOutcome(network: SolanaNetwork, order: LiveOrder): Promise<Outcome | undefined> {
+    const { id, hash, expiry, payment, payer } = order;
+    if (!payment || !hash || !expiry || isEarly(id)) return undefined;
+    const { payload } = JSON.parse(Buffer.from(payment, 'base64').toString('utf8'));
+    const message = messageOf(payload.transaction);
+    requireThat(messageHash(message) === hash, 'This is not the payment that was signed.');
+    return outcomeOf(await readPayment(network, payer, message, expiry - SOLANA_TIME, expiry + MARGIN * 1000));
 }
 /** Whether the shop collected the payment, or undefined while that is still possible. */
 export async function readUsdcOutcome(order: LiveOrder): Promise<Outcome | undefined> {
     const network = networkOf(order.network, order.asset);
     if (!network || !order.hash || !order.expiry) return undefined;
     if (network.kind === 'solana') return readSolanaOutcome(network, order);
+    if (network.kind === 'near') return readNearOutcome(network, order);
     const nonce = `0x${order.hash}`;
     const latest = await latestBlock(network);
     if (await isUsed(network, order.payer, nonce, latest.tag))
