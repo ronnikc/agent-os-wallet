@@ -2,6 +2,13 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.1
+
+### Added
+
+-   Move real USDC between Base, XDC Network and Solana, at most 100 USDC at once for now.
+-   If Circle does not deliver a move to Base or XDC Network within half an hour, you can do it yourself, for the network fee there. The wallet checks that it is your move, and the network accepts it only once.
+
 ## 0.9.0
 
 ### Added

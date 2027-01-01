@@ -24,6 +24,7 @@ import { exclusive, loadMoves, loadSent, saveSent } from './store';
 export { findHistory, loadHistory };
 export * from './networks';
 export * from './bridge';
+export * from './claim';
 export { USDC_DECIMALS } from './network';
 export type {
     Movement,

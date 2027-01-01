@@ -34,24 +34,48 @@ type Service = {
     api: string;
     /** The contract that takes the USDC back. On Solana it is a program with the same address everywhere. */
     messenger?: string;
+    /** The contract that accepts what Circle signed, and issues the USDC. Anyone can call it. */
+    transmitter?: string;
     /** Who receives the fee of this wallet. */
     treasury: string;
+    /** The most that can move at once. */
+    largest?: bigint;
 };
+const unit = 10n ** BigInt(USDC_DECIMALS);
 // https://developers.circle.com/cctp/references/contract-addresses
-const sandbox = 'https://iris-api-sandbox.circle.com';
-const testMessenger = '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA';
-const testTreasury = '0x4147d8AC1c5D193CAE1956FA5Cd199cb0ab33bdf';
-/** Only these networks can move USDC. The real networks are not in this list yet. */
+const onTest = {
+    api: 'https://iris-api-sandbox.circle.com',
+    messenger: '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA',
+    transmitter: '0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275',
+    treasury: '0x4147d8AC1c5D193CAE1956FA5Cd199cb0ab33bdf',
+};
+const real = {
+    api: 'https://iris-api.circle.com',
+    messenger: '0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d',
+    transmitter: '0x81D40F21F12A8F0E3252Bccb954D722d4c464B64',
+    treasury: '0x9B99703Ec8AF274074B69C8350E8A397498f6222',
+    // Real money starts with small amounts.
+    largest: 100n * unit,
+};
+/** Only these networks can move USDC. */
 const services: Record<string, Service | undefined> = {
-    'eip155:84532': { domain: 6, api: sandbox, messenger: testMessenger, treasury: testTreasury },
-    'eip155:51': { domain: 18, api: sandbox, messenger: testMessenger, treasury: testTreasury },
+    'eip155:84532': { ...onTest, domain: 6 },
+    'eip155:51': { ...onTest, domain: 18 },
     'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1': {
         domain: 5,
-        api: sandbox,
+        api: onTest.api,
         treasury: 'ApeG5MxqtV4mnVUojSCB7Y3QakgkeP22ZZ2bovXvoTcm',
     },
+    'eip155:8453': { ...real, domain: 6 },
+    'eip155:50': { ...real, domain: 18 },
+    'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': {
+        domain: 5,
+        api: real.api,
+        treasury: 'ChivxhrvVrqw1gYTvY9H6FvQLb53ScCYow4EuZtHyW9F',
+        largest: real.largest,
+    },
 };
-const serviceOf = ({ id, name }: Pick<UsdcNetwork, 'id' | 'name'>) => {
+export const serviceOf = ({ id, name }: Pick<UsdcNetwork, 'id' | 'name'>) => {
     const found = services[id];
     if (!found) throw new NetworkError(`USDC cannot be moved from or to ${name} yet.`);
     return found;
@@ -61,7 +85,12 @@ export const canMove = (from: UsdcNetwork, to: UsdcNetwork) =>
 /** The fee of this wallet: 0.5%. */
 export const MOVE_FEE_PERCENT = 0.5;
 const feeOf = (amount: bigint) => (amount * BigInt(MOVE_FEE_PERCENT * 100)) / 10000n;
-export const SMALLEST_MOVE = 10n ** BigInt(USDC_DECIMALS);
+export const SMALLEST_MOVE = unit;
+/** The most that can move from a network at once, in whole USDC. */
+export const largestMove = ({ id }: UsdcNetwork) => {
+    const largest = services[id]?.largest;
+    return largest === undefined ? undefined : largest / unit;
+};
 
 // Circle hands it over before the first network is final, for a small fee.
 const fast = 1000;
@@ -161,12 +190,15 @@ export type Move = Signed & {
     status: 'sent' | 'delivering' | 'arrived' | 'failed' | 'replaced';
     /** The fee, if it needs a transaction of its own. */
     later?: Part;
+    /** The owner delivers it, because Circle did not. */
+    claim?: Part;
     /** The transaction on the other network. */
     arrival?: string;
 };
-/** Whether transactions of this move are still open on the first network, so that nothing else can use their numbers. */
+/** Whether transactions of this move are still open on a network, so that nothing else can use their numbers. */
 export const isUnderway = (m: Move, network: UsdcNetwork, address: string) =>
-    m.source === network.id && m.from === address && (m.status === 'sent' || m.later?.status === 'sent');
+    (m.source === network.id && m.from === address && (m.status === 'sent' || m.later?.status === 'sent')) ||
+    (m.target === network.id && m.to === address && m.claim?.status === 'sent');
 
 type Plan = Omit<PreparedMove, 'coinFee' | 'sign'> & { burn: bigint; recipient: string; hook: string };
 // What is not used is not paid. The networks use at most 40,000, 142,000 and 63,000.
@@ -225,6 +257,9 @@ const messageSize = 460;
 async function onSolanaSide(network: SolanaNetwork, plan: Plan, held: bigint) {
     const { treasury } = serviceOf(network);
     const { domain } = serviceOf(plan.target);
+    // The fee is part of the transaction, so the transaction fails if nobody can receive it.
+    if (!(await onSolana.canReceive(network, treasury)))
+        throw new NetworkError(`Moves from ${network.name} are not open yet.`);
     if (!network.id.endsWith((await rpc<string>(network, 'getGenesisHash', [])).slice(0, 32)))
         throw new NetworkError('The server belongs to another network.');
     const rent = BigInt(await rpc<number>(network, 'getMinimumBalanceForRentExemption', [messageSize]));
@@ -270,6 +305,8 @@ export async function prepareMove(
     if (target.kind === 'solana' ? !isSolanaAddress(to) : parseAddress(to) !== to)
         throw new NetworkError('This is not a valid address.');
     if (amount < SMALLEST_MOVE) throw new NetworkError('The smallest amount is 1 USDC.');
+    if (here.largest && amount > here.largest)
+        throw new NetworkError(`For now you can move at most ${here.largest / unit} USDC at once.`);
     if (source.kind === 'near' || target.kind === 'near') throw new NetworkError('Choose another network.');
     const opens = target.kind === 'solana' && !(await onSolana.canReceive(target, to));
     const held = await (source.kind === 'solana' ? onSolana.getBalance(source, from) : evm.getBalance(source, from));
@@ -353,8 +390,15 @@ export const sendMove = (account: Account, prepared: PreparedMove) =>
         return move;
     });
 
-/** The transaction that delivered a move, once the other network has it. */
-async function findArrival(source: UsdcNetwork, target: UsdcNetwork, hash: string) {
+type CircleMessage = {
+    status?: string;
+    message?: string;
+    attestation?: string | null;
+    forwardTxHash?: string | null;
+    destinationMintTxHash?: string | null;
+};
+/** What Circle knows about a transaction that handed USDC to it. */
+export async function readMessage(source: UsdcNetwork, hash: string): Promise<CircleMessage | undefined> {
     const { api, domain } = serviceOf(source);
     const response = await fetch(`${api}/v2/messages/${domain}?transactionHash=${hash}`, {
         credentials: 'omit',
@@ -363,8 +407,12 @@ async function findArrival(source: UsdcNetwork, target: UsdcNetwork, hash: strin
         signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) return undefined;
-    const { messages } = (await response.json()) as { messages?: { forwardTxHash?: string | null }[] };
-    const arrival = messages?.[0]?.forwardTxHash;
+    return ((await response.json()) as { messages?: CircleMessage[] }).messages?.[0];
+}
+/** The transaction that delivered a move, once the other network has it. */
+async function findArrival(source: UsdcNetwork, target: UsdcNetwork, hash: string) {
+    const found = await readMessage(source, hash);
+    const arrival = found?.destinationMintTxHash ?? found?.forwardTxHash;
     if (typeof arrival !== 'string' || !/^[0-9a-zA-Z]{40,100}$/.test(arrival)) return undefined;
     // Circle says where to look. Only the network itself says that it arrived.
     if (target.kind === 'solana') {
@@ -401,13 +449,19 @@ async function step(move: Move): Promise<Move> {
         const status = await followPart(source, move.from, move.later).catch(() => 'sent' as const);
         next = { ...next, later: { ...move.later, status } };
     }
-    if (move.status === 'delivering') {
+    if (move.claim?.status === 'sent') {
+        const status = await followPart(target, move.to, move.claim).catch(() => 'sent' as const);
+        next = { ...next, claim: { ...move.claim, status } };
+        if (status === 'done') next = { ...next, status: 'arrived', arrival: move.claim.hash };
+    }
+    if (next.status === 'delivering') {
         const arrival = await findArrival(source, target, move.hash).catch(() => undefined);
         if (arrival) next = { ...next, status: 'arrived', arrival };
     }
     return next;
 }
-const isOpen = (m: Move) => m.status === 'sent' || m.status === 'delivering' || m.later?.status === 'sent';
+const isOpen = (m: Move) =>
+    m.status === 'sent' || m.status === 'delivering' || m.later?.status === 'sent' || m.claim?.status === 'sent';
 /** Ask the networks about moves that are not finished. Needs no key, so it also runs while the wallet is locked. */
 export const followMoves = () =>
     exclusive(async () => {
