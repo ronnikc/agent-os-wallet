@@ -2,6 +2,17 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.0
+
+### Added
+
+-   Move USDC between networks, with test money only for now: Base Sepolia, XDC Apothem and Solana Devnet. **Move** on the page of USDC sends it to your own account on the other network. Circle takes it back on the first network and issues it on the other one, so nothing is wrapped and you need no coin there. Before you confirm, the wallet shows what arrives at least, the fee of this wallet (0.5%), and what Circle and the network take. Only you can move USDC. An agent cannot ask for it.
+-   A move stays in the list until it has arrived, and the wallet follows it while it is closed. The fee is never charged for a move that did not leave.
+
+### Changed
+
+-   The overview and the page of USDC show its value in dollars. Test money is marked as such.
+
 ## 0.8.2
 
 ### Changed

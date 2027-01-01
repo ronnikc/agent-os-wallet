@@ -26,7 +26,8 @@
             font-size: rem(14px);
             cursor: pointer;
 
-            &[aria-selected='true'] {
+            &[aria-selected='true'],
+            &[aria-checked='true'] {
                 background: $semantic-surface-primary-a10;
                 color: $semantic-content-primary;
             }

@@ -29,7 +29,7 @@ const finalized = { commitment: 'finalized' };
 const unreadable = () => new NetworkError('Unreadable answer.');
 
 type Info = { owner: string; lamports: number; data: [string, string] } | null;
-const readAccounts = async (network: SolanaNetwork, addresses: string[]) => {
+export const readAccounts = async (network: SolanaNetwork, addresses: string[]) => {
     const options = { ...confirmed, encoding: 'base64' };
     const { value } = await rpc<{ value: Info[] }>(network, 'getMultipleAccounts', [addresses, options]);
     if (!Array.isArray(value) || value.length !== addresses.length) throw unreadable();
@@ -65,10 +65,10 @@ export const newBlockhash = async (network: SolanaNetwork) =>
         ])
     ).value;
 
-const signatureFee = 5000n;
+export const signatureFee = 5000n;
 const limits = { units: 80000, microLamportsPerUnit: 50000n };
 // The network removes accounts that hold less than this.
-const smallestBalance = 890880n;
+export const smallestBalance = 890880n;
 /** Everything that has to hold before the owner can confirm a transfer of USDC. */
 export async function prepareTransfer(
     network: SolanaNetwork,

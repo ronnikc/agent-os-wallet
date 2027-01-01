@@ -117,6 +117,8 @@ type TokenItemProps = {
     network?: string;
     balance: string | ReactNode;
     balanceBase?: bigint;
+    /** What it is worth, if that does not follow from the CCD rate. */
+    worth?: string;
     staked?: boolean;
     isPlt?: boolean;
     microCcdPerEur?: Ratio;
@@ -129,12 +131,17 @@ function TokenItem({
     isPlt,
     balance,
     balanceBase,
+    worth,
     staked,
     microCcdPerEur,
     onClick,
 }: TokenItemProps) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
-    const isNoExchange = microCcdPerEur === undefined || balanceBase === undefined;
+    const inEur =
+        microCcdPerEur === undefined || balanceBase === undefined
+            ? undefined
+            : displayCcdAsEur(microCcdPerEur, balanceBase, 2);
+    const value = worth ?? inEur;
     return (
         <Button.Base onClick={onClick} className="main-page-x__tokens-list_item">
             <div className="token-icon">
@@ -157,9 +164,9 @@ function TokenItem({
                     </div>
                     <span className="balance-rate">
                         <Text.Label>{balance}</Text.Label>
-                        {isNoExchange ? null : (
+                        {value && (
                             <div className="token-balance__exchange-rate">
-                                <Text.Capture>{displayCcdAsEur(microCcdPerEur, balanceBase, 2)}</Text.Capture>
+                                <Text.Capture>{value}</Text.Capture>
                             </div>
                         )}
                     </span>
@@ -171,7 +178,8 @@ function TokenItem({
 
 const USDC_REFRESH = 20000;
 /** What the selected Concordium account holds on one network. The page of this token opens with the same account. */
-function UsdcBalance({ network, seed, index }: { network: UsdcNetwork; seed?: string; index?: number }) {
+type UsdcItemProps = { network: UsdcNetwork; seed?: string; index?: number; onClick: () => void };
+function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
     const address = useMemo(
         () => (seed && index !== undefined ? deriveAccount(network, seed, index).address : undefined),
@@ -202,8 +210,19 @@ function UsdcBalance({ network, seed, index }: { network: UsdcNetwork; seed?: st
             clearTimeout(timer);
         };
     }, [network, address]);
-    if (held !== undefined) return <span>{formatTokenAmount(held, USDC_DECIMALS, 2, 2)}</span>;
-    return <span>{failed ? t('unavailable') : '…'}</span>;
+    const amount = held === undefined ? undefined : formatTokenAmount(held, USDC_DECIMALS, 2, 2);
+    // One USDC is one dollar. Test money has no value.
+    const worth = amount && (network.test ? t('testMoney') : `$${amount}`);
+    return (
+        <TokenItem
+            onClick={onClick}
+            thumbnail={<Usdc />}
+            symbol="USDC"
+            network={network.name}
+            balance={amount ?? (failed ? t('unavailable') : '…')}
+            worth={worth}
+        />
+    );
 }
 
 function useSuspendedInfo(credential: WalletCredential) {
@@ -415,15 +434,14 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                         microCcdPerEur={microCcdPerEur}
                     />
                     {usdcOn.map((network) => (
-                        <TokenItem
+                        <UsdcItem
                             key={network.asset}
+                            network={network}
+                            seed={seed}
+                            index={usdcAccount}
                             onClick={() =>
                                 nav(generatePath(absoluteRoutes.home.usdc.path, { chain: network.asset.split(':')[0] }))
                             }
-                            thumbnail={<Usdc />}
-                            symbol="USDC"
-                            network={network.name}
-                            balance={<UsdcBalance network={network} seed={seed} index={usdcAccount} />}
                         />
                     ))}
                     {tokens.map((token) => (
