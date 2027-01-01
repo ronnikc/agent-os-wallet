@@ -846,7 +846,9 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     you the code, select Not now.
                                 </p>
                             )}
-                            {!usable && taken && <small>This replaces the permissions this computer has now.</small>}
+                            {!usable && !remote && taken && (
+                                <small>This replaces the permissions this computer has now.</small>
+                            )}
                             {rules.automatic && (
                                 <>
                                     {info && (
@@ -914,6 +916,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                       })}
                                 {!usable && !remote && copyInstructions('Copy instructions')}
                             </div>
+                            {!usable && !remote && jump('My agent is in a browser tab or on a phone', 'cloud')}
                         </>
                     )
                 );
