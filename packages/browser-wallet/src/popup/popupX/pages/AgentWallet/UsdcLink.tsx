@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ConcordiumGRPCClient } from '@concordium/web-sdk';
-import { accountIndex, BaseNetwork } from '@shared/evm/base';
-import { deriveEvmAccount } from '@shared/evm/signing';
+import { deriveAccount, UsdcNetwork } from '@shared/usdc';
 import { AgentId, endLink, linkOn, registerKey, setReference } from './agentId';
 import { short } from './model';
 import { Row } from './parts';
@@ -11,7 +10,7 @@ type Props = {
     client: ConcordiumGRPCClient;
     registry: Registry;
     id: AgentId;
-    network: BaseNetwork;
+    network: UsdcNetwork;
     seed: string;
     ownerKey?: string;
     owner: string;
@@ -32,7 +31,7 @@ export default function UsdcLink({
     busy,
     act,
 }: Props): JSX.Element {
-    const account = useMemo(() => deriveEvmAccount(seed, accountIndex.agent), [seed]);
+    const account = useMemo(() => deriveAccount(network, seed, 'agent'), [network, seed]);
     const [review, setReview] = useState(false);
     const [ending, setEnding] = useState(false);
     const { links, open } = id;
@@ -110,7 +109,14 @@ export default function UsdcLink({
                 </>
             )}
             {linked && !open && !ending && (
-                <button type="button" disabled={waiting} onClick={() => setEnding(true)}>
+                <button
+                    type="button"
+                    disabled={waiting}
+                    onClick={() => {
+                        setReview(false);
+                        setEnding(true);
+                    }}
+                >
                     End this link
                 </button>
             )}

@@ -445,15 +445,21 @@ export async function prepareBinding(
 }
 
 /** A public key of another chain, as the registry stores it. */
-export type ExternalKey = { namespace: string; type: 'secp256k1-uncompressed'; hex: string };
+export type ExternalKey = { namespace: string; type: 'secp256k1-uncompressed' | 'ed25519'; hex: string };
+const isSolanaKey = (namespace: string) => /^solana:[1-9A-HJ-NP-Za-km-z]{32}$/.test(namespace);
 const textBytes = (value: string) => sized(Buffer.from(value, 'utf8'));
 function keyBytes({ namespace, type, hex }: ExternalKey) {
     ensure(
-        /^eip155:[1-9]\d{0,15}$/.test(namespace) && type === 'secp256k1-uncompressed' && /^04[0-9a-f]{128}$/.test(hex)
+        isSolanaKey(namespace)
+            ? type === 'ed25519' && /^[0-9a-f]{64}$/.test(hex)
+            : /^eip155:[1-9]\d{0,15}$/.test(namespace) &&
+                  type === 'secp256k1-uncompressed' &&
+                  /^04[0-9a-f]{128}$/.test(hex)
     );
     return Buffer.concat([textBytes(namespace), textBytes(type), sized(Buffer.from(hex, 'hex'))]);
 }
-const keyProof = 'ethereum-personal-sign-text';
+const keyProof = (namespace: string) =>
+    isSolanaKey(namespace) ? 'solana-ed25519-text' : 'ethereum-personal-sign-text';
 /** What the key of the other chain signs. The text names everything, so the signature is useless anywhere else. */
 export const keyText = (registry: Registry, owner: AccountAddress.Type, namespace: string, address: string) =>
     [
@@ -464,14 +470,14 @@ export const keyText = (registry: Registry, owner: AccountAddress.Type, namespac
         `Concordium network: ccd:${registry.genesis.slice(0, 32)}`,
         `Registry contract: <${registry.keys.index},${registry.subindex}>`,
         `Key namespace: ${namespace}`,
-        `Scheme: ${keyProof}`,
+        `Scheme: ${keyProof(namespace)}`,
     ].join('\n');
 export function keyRegistration(key: ExternalKey, signature: string) {
-    ensure(/^0x[0-9a-f]{130}$/.test(signature));
+    ensure((isSolanaKey(key.namespace) ? /^0x[0-9a-f]{128}$/ : /^0x[0-9a-f]{130}$/).test(signature));
     // The last four bytes are the number of extra entries. The wallet publishes none.
     return Buffer.concat([
         keyBytes(key),
-        textBytes(keyProof),
+        textBytes(keyProof(key.namespace)),
         sized(Buffer.from(signature.slice(2), 'hex')),
         Buffer.alloc(4),
     ]).toString('hex');

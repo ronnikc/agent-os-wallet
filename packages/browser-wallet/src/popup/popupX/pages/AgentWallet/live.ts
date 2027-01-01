@@ -13,6 +13,7 @@ import {
 } from '@concordium/web-sdk';
 import { Cbor, CborAccountAddress, TokenAmount, TokenId, TokenOperationType } from '@concordium/web-sdk/plt';
 import { isAddress, parseAddress } from '@shared/evm/signing';
+import { isSolanaAddress } from '@shared/solana/wire';
 import { isUsdc, Offer, readUsdcOutcome } from './usdc';
 import { relayRequest } from './relay';
 
@@ -33,8 +34,10 @@ export type LiveGrant = {
     client: string;
     rules: LiveRules;
     agentId?: LiveAgentId;
-    /** The account that pays USDC, the same on every network. */
+    /** The account that pays USDC on Base and XDC. */
     base?: string;
+    /** The account that pays USDC on Solana. */
+    sol?: string;
     paused?: boolean;
 };
 export type LiveOrder = {
@@ -55,8 +58,9 @@ export type LiveOrder = {
     expiry?: number;
     block?: string;
     reason?: string;
-    /** Only for USDC: the price of the shop. */
+    /** Only for USDC: the price of the shop, and what the agent got for it until the shop collected it. */
     offer?: Offer;
+    payment?: string;
 };
 export type LiveState = {
     client: string;
@@ -171,6 +175,7 @@ export function parseRecipients(text: string) {
         .filter(Boolean)
         .map((value) => {
             try {
+                if (isSolanaAddress(value)) return value;
                 return value.startsWith('0x') ? parseAddress(value) : AccountAddress.fromBase58(value).address;
             } catch {
                 throw new Error(`This is not a valid address: ${value}`);
@@ -181,10 +186,12 @@ export function parseRecipients(text: string) {
 }
 
 /** Each Concordium account has many addresses. */
-export const sameAccount = (a: string, b: string) =>
-    isAddress(a) || isAddress(b)
-        ? a.toLowerCase() === b.toLowerCase()
+export const sameAccount = (a: string, b: string) => {
+    if (isAddress(a) || isAddress(b)) return a.toLowerCase() === b.toLowerCase();
+    return isSolanaAddress(a) || isSolanaAddress(b)
+        ? a === b
         : AccountAddress.isAlias(AccountAddress.fromBase58(a), AccountAddress.fromBase58(b));
+};
 
 /** Build the transfer only from the order on screen. The agent cannot supply a payload, a memo or a contract call. */
 export function paymentTransaction(order: LiveOrder): {

@@ -90,7 +90,11 @@ function service({ load, save, client, now = Date.now, perHour }) {
                 return {
                     asset,
                     ...(policy.isUsdc(asset)
-                        ? { network: policy.usdcNetwork(grant.network, asset).id, payer: grant.base, tool: 'pay_x402' }
+                        ? {
+                              network: policy.usdcNetwork(grant.network, asset).id,
+                              payer: policy.usdcAccount(grant, asset),
+                              tool: 'pay_x402',
+                          }
                         : {}),
                     decimals: caps.decimals,
                     perPayment: caps.per,

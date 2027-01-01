@@ -1,9 +1,20 @@
-// Payments of the agent in USDC on Base and XDC. The wallet signs a permission for one exact amount and one recipient. The
+// Payments of the agent in USDC. The wallet signs a permission for one exact amount and one recipient. The
 // agent hands it to the shop, and the shop collects it. So whatever is signed counts as spent, until a block that can
 // no longer change proves that the permission expired unused.
 import { Buffer } from 'buffer/';
-import { BaseNetwork, finalBlock, getBalance, isUsdcAsset, isUsed, latestBlock, usdcNetworks } from '@shared/evm/base';
-import { Authorization, EvmAccount, parseAddress, signAuthorization, toHex } from '@shared/evm/signing';
+import { Authorization, parseAddress, signAuthorization, toHex } from '@shared/evm/signing';
+import {
+    isSolanaAddress,
+    messageHash,
+    messageOf,
+    parseSolanaAddress,
+    signMessage,
+    transferMessage,
+} from '@shared/solana/wire';
+import { Account, deriveAccount, getBalance, isUsdcAsset, USDC_DECIMALS, usdcNetworks } from '@shared/usdc';
+import { finalBlock, isUsed, latestBlock } from '@shared/usdc/evm';
+import type { EvmNetwork, SolanaNetwork } from '@shared/usdc';
+import { canReceive, newBlockhash, readPayment } from '@shared/usdc/solana';
 import type { LiveGrant, LiveOrder, Outcome } from './live';
 
 export const isUsdc = ({ asset }: Pick<LiveOrder, 'asset'>) => isUsdcAsset(asset);
@@ -18,6 +29,20 @@ export const assetTitle = (genesisHash: string, asset: string) => {
     return network ? `USDC on ${network.name}` : asset;
 };
 
+/** The account of the agent for an asset. Base and XDC use one, and Solana uses another. */
+export const payerOf = (grant: Pick<LiveGrant, 'base' | 'sol'>, asset: string) =>
+    asset === 'sol:USDC' ? grant.sol : grant.base;
+export type AgentAccounts = { evm: Account; solana: Account };
+export const agentAccounts = (seed: string): AgentAccounts => ({
+    evm: deriveAccount({ kind: 'evm' }, seed, 'agent'),
+    solana: deriveAccount({ kind: 'solana' }, seed, 'agent'),
+});
+/** The accounts that the companion needs to know for these limits. */
+export const usedAccounts = ({ assets }: LiveGrant['rules'], { evm, solana }: AgentAccounts) => ({
+    ...(['base:USDC', 'xdc:USDC'].some((a) => assets[a]) ? { base: evm.address } : {}),
+    ...(assets['sol:USDC'] ? { sol: solana.address } : {}),
+});
+
 /** What the shop offered, as it arrived. The wallet reads it again itself. */
 export type Offer = { resource: unknown; accepted: Record<string, unknown>; extensions?: unknown };
 
@@ -31,7 +56,9 @@ const requireThat = (test: unknown, message: string) => {
     if (!test) throw new Error(message);
 };
 
-const sameBase = (a: string, b: string) => a.startsWith('0x') && a.toLowerCase() === b.toLowerCase();
+/** Capital letters have a meaning in addresses of Solana, and not in those of Base and XDC. */
+const sameUsdcAccount = (a: string, b: string) =>
+    a === b || (a.startsWith('0x') && a.toLowerCase() === b.toLowerCase());
 
 const SHORTEST = 120;
 const LONGEST = 900;
@@ -39,22 +66,90 @@ const LONGEST = 900;
 const EARLIER = 600;
 const MARGIN = 60;
 
-/** Every check that the wallet makes itself, right before it signs. Returns the network that it may sign for. */
-export async function checkUsdc(genesisHash: string, order: LiveOrder, { rules, base }: LiveGrant) {
+/** The signed payment for the shop. `hash` is how the wallet finds it on the chain again. */
+type Signed = { hash: string; expiry: number; payment: string };
+type Accepted = Record<string, unknown> & { extra?: Record<string, unknown> };
+const encode = ({ resource, accepted, extensions }: Offer, payload: object) =>
+    Buffer.from(JSON.stringify({ x402Version: 2, resource, accepted, payload, extensions }), 'utf8').toString('base64');
+
+function signEvm(network: EvmNetwork, order: LiveOrder, to: string, account: Account): Signed {
+    const offer = order.offer as Offer;
+    const now = Math.floor(Date.now() / 1000);
+    const time = Math.min(Math.max(Number(offer.accepted.maxTimeoutSeconds) || 0, SHORTEST), LONGEST);
+    const authorization: Authorization = {
+        from: account.address,
+        to,
+        value: order.amount,
+        validAfter: String(now - EARLIER),
+        validBefore: String(now + time),
+        nonce: toHex(crypto.getRandomValues(new Uint8Array(32))),
+    };
+    const signature = signAuthorization(network.usdc, authorization, account.privateKey);
+    return {
+        hash: authorization.nonce.slice(2),
+        expiry: (now + time) * 1000,
+        payment: encode(offer, { signature, authorization }),
+    };
+}
+// The network refuses a transaction after 150 blocks, which takes about a minute.
+const SOLANA_TIME = 90000;
+function signSolana(network: SolanaNetwork, order: LiveOrder, to: string, account: Account, blockhash: string): Signed {
+    const offer = order.offer as Offer;
+    const { feePayer, memo } = (offer.accepted as Accepted).extra as { feePayer: string; memo?: string };
+    const message = transferMessage({
+        feePayer,
+        from: account.address,
+        to,
+        mint: network.mint,
+        amount: BigInt(order.amount),
+        decimals: USDC_DECIMALS,
+        blockhash,
+        // Two payments for the same price have to differ.
+        memo: memo ?? toHex(crypto.getRandomValues(new Uint8Array(16))).slice(2),
+        // The most that services accept. A long note of a shop needs a lot, and unused units cost the service almost nothing.
+        units: 400000,
+        microLamportsPerUnit: 1n,
+    });
+    return {
+        hash: messageHash(message),
+        expiry: Date.now() + SOLANA_TIME,
+        payment: encode(offer, { transaction: signMessage(message, account).raw }),
+    };
+}
+
+/** The offer has to be for the official USDC, and the wallet reads nothing else from it. */
+function checkOffer(network: EvmNetwork | SolanaNetwork, { asset, extra = {} }: Accepted, payer: string) {
+    if (network.kind === 'evm')
+        return (
+            typeof asset === 'string' &&
+            asset.toLowerCase() === network.usdc.contract.toLowerCase() &&
+            extra.name === network.usdc.name &&
+            extra.version === network.usdc.version
+        );
+    const { feePayer, memo, splits, ataCreationRequired, transactionVersions } = extra;
+    return (
+        asset === network.mint &&
+        // The service pays the network fee, never the account of the agent.
+        isSolanaAddress(feePayer) &&
+        feePayer !== payer &&
+        (memo === undefined || (typeof memo === 'string' && memo && new TextEncoder().encode(memo).length <= 256)) &&
+        (splits === undefined || (Array.isArray(splits) && !splits.length)) &&
+        !ataCreationRequired &&
+        (transactionVersions === undefined || (Array.isArray(transactionVersions) && transactionVersions.includes(0)))
+    );
+}
+/** Every check that the wallet makes itself, right before it signs. Returns the function that signs this payment. */
+export async function checkUsdc(genesisHash: string, order: LiveOrder, grant: LiveGrant) {
+    const { rules } = grant;
     const network = networkOf(genesisHash, order.asset);
     if (!network || order.network !== genesisHash) throw new Error('This payment belongs to another network.');
-    requireThat(base && order.payer === base, 'This payment belongs to another account.');
+    const payer = payerOf(grant, order.asset);
+    if (!payer || order.payer !== payer) throw new Error('This payment belongs to another account.');
     requireThat(order.status === 'pending' && order.expires > Date.now(), 'This request has expired.');
     requireThat(!rules.expires || rules.expires > Date.now(), 'The access you approved has ended.');
-    const accepted = (order.offer?.accepted ?? {}) as Record<string, unknown> & { extra?: Record<string, unknown> };
-    const { usdc } = network;
+    const accepted = (order.offer?.accepted ?? {}) as Accepted;
     requireThat(
-        accepted.scheme === 'exact' &&
-            accepted.network === network.id &&
-            typeof accepted.asset === 'string' &&
-            accepted.asset.toLowerCase() === usdc.contract.toLowerCase() &&
-            accepted.extra?.name === usdc.name &&
-            accepted.extra?.version === usdc.version,
+        accepted.scheme === 'exact' && accepted.network === network.id && checkOffer(network, accepted, payer),
         'This is not USDC on the right network.'
     );
     requireThat(
@@ -64,50 +159,51 @@ export async function checkUsdc(genesisHash: string, order: LiveOrder, { rules, 
     const caps = Object.entries(rules.assets).find(([asset]) => asset === order.asset)?.[1];
     if (!caps || caps.decimals !== 6 || order.decimals !== 6 || BigInt(order.amount) > BigInt(caps.per))
         throw new Refusal('This payment is above the limit you approved.', 'over_limit');
+    const parse = network.kind === 'evm' ? parseAddress : parseSolanaAddress;
+    const token = network.kind === 'evm' ? network.usdc.contract : network.mint;
     let to: string;
     try {
-        to = parseAddress(order.payTo);
+        to = parse(order.payTo);
     } catch {
         throw new Refusal('The address of the recipient has a typing mistake.', 'unknown_recipient');
     }
-    requireThat(to !== parseAddress(base), 'The payer and the recipient are the same account.');
-    if (to === parseAddress(usdc.contract) || (rules.recipients && !rules.recipients.some((r) => sameBase(r, to))))
+    requireThat(to !== parse(payer), 'The payer and the recipient are the same account.');
+    if (to === parse(token) || (rules.recipients && !rules.recipients.some((r) => sameUsdcAccount(r, to))))
         throw new Refusal('You have not allowed this recipient.', 'unknown_recipient');
-    const held = await getBalance(network, parseAddress(base));
+    const held = await getBalance(network, parse(payer));
     if (held.usdc < BigInt(order.amount))
         throw new Refusal('There is not enough USDC in the account of the agent.', 'insufficient_funds');
-    return network;
-}
-/** Sign the payment that was checked. The number of the permission takes the place of a transaction hash. */
-export function signUsdc(network: BaseNetwork, order: LiveOrder, account: EvmAccount) {
-    requireThat(
-        order.offer && sameBase(account.address, order.payer),
-        'The account of the agent is not in this wallet.'
-    );
-    const { resource, accepted, extensions } = order.offer as Offer;
-    const now = Math.floor(Date.now() / 1000);
-    const time = Math.min(Math.max(Number(accepted.maxTimeoutSeconds) || 0, SHORTEST), LONGEST);
-    const authorization: Authorization = {
-        from: account.address,
-        to: parseAddress(order.payTo),
-        value: order.amount,
-        validAfter: String(now - EARLIER),
-        validBefore: String(now + time),
-        nonce: toHex(crypto.getRandomValues(new Uint8Array(32))),
+    const own = (account: Account) => {
+        requireThat(sameUsdcAccount(account.address, payer), 'The account of the agent is not in this wallet.');
+        return account;
     };
-    const signature = signAuthorization(network.usdc, authorization, account.privateKey);
-    const payload = { x402Version: 2, resource, accepted, payload: { signature, authorization }, extensions };
-    return {
-        hash: authorization.nonce.slice(2),
-        expiry: (now + time) * 1000,
-        payment: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
-    };
+    if (network.kind === 'evm') return ({ evm }: AgentAccounts) => signEvm(network, order, to, own(evm));
+    if (!(await canReceive(network, to)))
+        throw new Refusal('The recipient has no USDC account on Solana.', 'unknown_recipient');
+    const { blockhash } = await newBlockhash(network);
+    return ({ solana }: AgentAccounts) => signSolana(network, order, to, own(solana), blockhash);
 }
 
+// The background asks every second, and public servers of Solana limit how often.
+const SOLANA_PAUSE = 4000;
+const asked = new Map<string, number>();
+async function readSolanaOutcome(network: SolanaNetwork, order: LiveOrder): Promise<Outcome | undefined> {
+    const { id, hash, expiry, payment, payer } = order;
+    if (!payment || !hash || !expiry || Date.now() - (asked.get(id) ?? 0) < SOLANA_PAUSE) return undefined;
+    asked.set(id, Date.now());
+    const { payload } = JSON.parse(Buffer.from(payment, 'base64').toString('utf8'));
+    const message = messageOf(payload.transaction);
+    requireThat(messageHash(message) === hash, 'This is not the payment that was signed.');
+    const found = await readPayment(network, payer, message, expiry - SOLANA_TIME, expiry + MARGIN * 1000);
+    if (!found) return undefined;
+    if (found === 'absent') return { outcome: 'not_included', block: null };
+    return { outcome: found.ok ? 'finalized' : 'rejected', block: found.block };
+}
 /** Whether the shop collected the payment, or undefined while that is still possible. */
 export async function readUsdcOutcome(order: LiveOrder): Promise<Outcome | undefined> {
     const network = networkOf(order.network, order.asset);
     if (!network || !order.hash || !order.expiry) return undefined;
+    if (network.kind === 'solana') return readSolanaOutcome(network, order);
     const nonce = `0x${order.hash}`;
     const latest = await latestBlock(network);
     if (await isUsed(network, order.payer, nonce, latest.tag))

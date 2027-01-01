@@ -22,6 +22,7 @@ const t = {
     network: 'Network',
     fee: 'Network fee',
     feeValue: 'at most {{amount}} {{coin}}',
+    opens: 'This address never held USDC. Check it again. The fee includes opening its USDC account.',
     final: 'A sent payment cannot be undone.',
     activity: 'Sent from this wallet',
     empty: 'Nothing sent yet.',

@@ -14,38 +14,41 @@ import Text from '@popup/popupX/shared/Text';
 import { useCopyAddress } from '@popup/popupX/shared/utils/hooks';
 import { formatTokenAmount, normalizeTokenAmount, parseTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import {
-    accountIndex,
-    BaseBalance,
-    BaseNetwork,
-    BaseRole,
+    Account as UsdcAccount,
+    Balance,
+    deriveAccount,
+    chainLink,
     followTransfers,
     getBalance,
     loadTransfers,
     PreparedTransfer,
     prepareTransfer,
+    Role,
     sendTransfer,
     SentTransfer,
     USDC_DECIMALS,
+    UsdcNetwork,
     usdcNetworks,
-} from '@shared/evm/base';
-import { deriveEvmAccount, EvmAccount } from '@shared/evm/signing';
+} from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
 
 const REFRESH = 8000;
 const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
 // A fee is rounded up, so that the screen never shows less than what can be taken.
-const coinRounded = (wei: bigint, up = false) =>
-    formatTokenAmount((wei + (up ? 10n ** 9n - 1n : 0n)) / 10n ** 9n, 9, 2);
+function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) {
+    const unit = 10n ** BigInt(coinDecimals - 9);
+    return formatTokenAmount((amount + (up ? unit - 1n : 0n)) / unit, 9, 2);
+}
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
-type ViewProps = { network: BaseNetwork; accounts: Record<BaseRole, EvmAccount> };
+type ViewProps = { network: UsdcNetwork; accounts: Record<Role, UsdcAccount> };
 function Account({ network, accounts }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
-    const [role, setRole] = useState<BaseRole>('owner');
+    const [role, setRole] = useState<Role>('owner');
     const [view, setView] = useState<'overview' | 'receive' | 'send'>('overview');
-    const [balance, setBalance] = useState<BaseBalance>();
+    const [balance, setBalance] = useState<Balance>();
     const [transfers, setTransfers] = useState<SentTransfer[]>([]);
     const [to, setTo] = useState('');
     const [amount, setAmount] = useState('');
@@ -88,7 +91,7 @@ function Account({ network, accounts }: ViewProps) {
         setPrepared(undefined);
         setError('');
     };
-    const choose = (next: BaseRole) => {
+    const choose = (next: Role) => {
         leave();
         setRole(next);
         setTo('');
@@ -135,7 +138,7 @@ function Account({ network, accounts }: ViewProps) {
                             {balance ? `${usdc(balance.usdc)} USDC` : '…'}
                         </Text.DynamicSize>
                         <Text.Capture>
-                            {balance && t('coin', { amount: coinRounded(balance.coin), coin: network.coin })}
+                            {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
                         {role === 'agent' && <Text.Capture>{t('agentNote')}</Text.Capture>}
                         {problem}
@@ -154,7 +157,7 @@ function Account({ network, accounts }: ViewProps) {
                                 <a
                                     key={sent.hash}
                                     className="base-x__transfer"
-                                    href={`${network.explorer}/tx/${sent.hash}`}
+                                    href={chainLink(network, 'tx', sent.hash)}
                                     target="_blank"
                                     rel="noreferrer"
                                 >
@@ -206,8 +209,12 @@ function Account({ network, accounts }: ViewProps) {
                         <Card.RowDetails title={t('network')} value={network.name} />
                         <Card.RowDetails
                             title={t('fee')}
-                            value={t('feeValue', { amount: coinRounded(prepared.fee, true), coin: network.coin })}
+                            value={t('feeValue', {
+                                amount: coinRounded(network, prepared.fee, true),
+                                coin: network.coin,
+                            })}
                         />
+                        {prepared.opens && <Text.Capture>{t('opens')}</Text.Capture>}
                         <Text.Capture>{t('final')}</Text.Capture>
                         {problem}
                     </Card>
@@ -245,13 +252,10 @@ export default function Base() {
     const seed = useDecryptedSeedPhrase();
     const accounts = useMemo(
         () =>
-            seed
-                ? {
-                      owner: deriveEvmAccount(seed, accountIndex.owner),
-                      agent: deriveEvmAccount(seed, accountIndex.agent),
-                  }
+            seed && network
+                ? { owner: deriveAccount(network, seed, 'owner'), agent: deriveAccount(network, seed, 'agent') }
                 : undefined,
-        [seed]
+        [seed, network]
     );
     if (network && accounts) return <Account key={network.id} network={network} accounts={accounts} />;
     return (

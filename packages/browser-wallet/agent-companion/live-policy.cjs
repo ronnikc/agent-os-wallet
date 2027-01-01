@@ -22,9 +22,15 @@ const usdcNetworks = Object.freeze({
             name: 'USDC',
             version: '2',
         },
+        'sol:USDC': {
+            id: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+            mint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
+        },
     },
 });
-const isUsdc = (asset) => asset === 'base:USDC' || asset === 'xdc:USDC';
+const isUsdc = (asset) => ['base:USDC', 'xdc:USDC', 'sol:USDC'].includes(asset);
+/** Base and XDC use one account, and Solana uses another. */
+const usdcAccount = (grant, asset) => (asset === 'sol:USDC' ? grant.sol : grant.base);
 /** Where an asset lives, or undefined if it is not USDC on a network that belongs to this Concordium network. */
 const usdcNetwork = (network, asset) =>
     Object.hasOwn(usdcNetworks, network) && isUsdc(asset) ? usdcNetworks[network][asset] : undefined;
@@ -56,11 +62,22 @@ function baseAddress(value) {
     );
     return value.toLowerCase();
 }
+/** An address on Solana is a number of 32 bytes. It is always shorter than one on Concordium, and has one spelling. */
+const isSolana = (value) => typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+function solanaAddress(value) {
+    requireThat(isSolana(value), 'invalid_address');
+    let n = 0n;
+    for (const c of value) n = n * 58n + BigInt(alphabet.indexOf(c));
+    const zeros = value.match(/^1*/)[0].length;
+    requireThat(zeros + (n ? Math.ceil(n.toString(16).length / 2) : 0) === 32, 'invalid_address');
+    return value;
+}
 /** The last three bytes of a Concordium address select an alias of the same account. */
-const sameAccount = (a, b) =>
-    isBase(a) || isBase(b)
-        ? isBase(a) && isBase(b) && baseAddress(a) === baseAddress(b)
-        : address(a).slice(0, 58) === address(b).slice(0, 58);
+function account(value) {
+    if (isBase(value)) return baseAddress(value);
+    return isSolana(value) ? solanaAddress(value) : address(value).slice(0, 58);
+}
+const sameAccount = (a, b) => account(a) === account(b);
 
 function checkRules(input, now) {
     requireThat(input && typeof input === 'object', 'invalid_policy');
@@ -75,7 +92,7 @@ function checkRules(input, now) {
             (Array.isArray(rules.recipients) && rules.recipients.length > 0 && rules.recipients.length <= 32),
         'invalid_recipients'
     );
-    rules.recipients?.forEach((r) => (isBase(r) ? baseAddress(r) : address(r)));
+    rules.recipients?.forEach(account);
     requireThat(rules.assets && typeof rules.assets === 'object' && !Array.isArray(rules.assets), 'invalid_policy');
     const names = Object.keys(rules.assets);
     requireThat(names.length > 0 && names.length <= 16, 'invalid_policy');
@@ -118,7 +135,7 @@ function book(state, asset, now) {
     return b;
 }
 function configure(state, input, now) {
-    const { agentId, base, ...required } = input;
+    const { agentId, base, sol, ...required } = input;
     fields(required, ['name', 'payer', 'network', 'client', 'rules']);
     if (agentId !== undefined) {
         // Public registry data that the wallet read from the chain. The agent may show it to a merchant.
@@ -130,16 +147,17 @@ function configure(state, input, now) {
     requireThat(typeof input.network === 'string' && Object.hasOwn(networks, input.network), 'unsupported_network');
     address(input.payer);
     const rules = checkRules(input.rules, now);
-    // The account that pays USDC. The wallet derives it from the recovery phrase of the owner.
+    // The accounts that pay USDC. The wallet derives them from the recovery phrase of the owner.
     if (base !== undefined) baseAddress(base);
+    if (sol !== undefined) solanaAddress(sol);
     requireThat(
         Object.keys(rules.assets).every(
-            (asset) => !isUsdc(asset) || (base !== undefined && usdcNetwork(input.network, asset))
+            (asset) => !isUsdc(asset) || (usdcAccount(input, asset) !== undefined && usdcNetwork(input.network, asset))
         ),
         'unsupported_asset'
     );
     requireThat(
-        !rules.recipients?.some((r) => sameAccount(r, input.payer) || (base && sameAccount(r, base))),
+        !rules.recipients?.some((r) => [input.payer, base, sol].some((own) => own && sameAccount(r, own))),
         'invalid_recipients'
     );
     requireThat(!state.grant || ledgerKey(state.grant) === ledgerKey(input), 'revoke_first');
@@ -216,23 +234,34 @@ function readPrice(text) {
     requireThat(typeof resource?.url === 'string' && URL.canParse(resource.url), 'invalid_offer');
     return { ...price, resource };
 }
+/** Whether an offer asks for an exact amount of Circle's USDC on one network, and for nothing else. */
+function isPayable(a, chain) {
+    if (a?.scheme !== 'exact' || a.network !== chain.id || typeof a.asset !== 'string') return false;
+    const extra = a.extra ?? {};
+    if (chain.mint)
+        // The service pays the network fee. This wallet pays one recipient, which has a USDC account already.
+        return (
+            a.asset === chain.mint &&
+            isSolana(extra.feePayer) &&
+            (extra.splits === undefined || (Array.isArray(extra.splits) && !extra.splits.length)) &&
+            !extra.ataCreationRequired &&
+            (extra.transactionVersions === undefined ||
+                (Array.isArray(extra.transactionVersions) && extra.transactionVersions.includes(0))) &&
+            (extra.memo === undefined ||
+                (typeof extra.memo === 'string' && extra.memo && Buffer.byteLength(extra.memo) <= 256))
+        );
+    return (
+        a.asset.toLowerCase() === chain.contract &&
+        extra.name === chain.name &&
+        extra.version === chain.version &&
+        [undefined, 'eip3009'].includes(extra.assetTransferMethod)
+    );
+}
 /** The first offer that this wallet can pay: an exact amount of Circle's USDC, for which the owner set a limit. */
 function usdcOffer(grant, text) {
     const { accepts, resource, extensions } = readPrice(text);
     const payable = Object.keys(grant.rules.assets).filter((asset) => usdcNetwork(grant.network, asset));
-    const assetOf = (a) =>
-        payable.find((asset) => {
-            const chain = usdcNetwork(grant.network, asset);
-            return (
-                a?.scheme === 'exact' &&
-                a.network === chain.id &&
-                typeof a.asset === 'string' &&
-                a.asset.toLowerCase() === chain.contract &&
-                a.extra?.name === chain.name &&
-                a.extra.version === chain.version &&
-                [undefined, 'eip3009'].includes(a.extra.assetTransferMethod)
-            );
-        });
+    const assetOf = (a) => payable.find((asset) => isPayable(a, usdcNetwork(grant.network, asset)));
     const accepted = accepts.find(assetOf);
     requireThat(accepted, 'unsupported_offer');
     requireThat(Number.isSafeInteger(accepted.maxTimeoutSeconds) && accepted.maxTimeoutSeconds > 0, 'invalid_offer');
@@ -243,8 +272,11 @@ function proposeX402(state, args, now, perHour) {
     requireThat(state.grant && !state.grant.paused, 'inactive');
     requireThat(Object.keys(state.grant.rules.assets).some(isUsdc), 'unsupported_asset');
     const { asset, offer } = usdcOffer(state.grant, args.payment_required);
-    const { payTo, amount } = offer.accepted;
-    baseAddress(payTo);
+    const { payTo, amount, extra } = offer.accepted;
+    if (asset === 'sol:USDC') {
+        solanaAddress(payTo);
+        requireThat(solanaAddress(extra.feePayer) !== state.grant.sol, 'invalid_address');
+    } else baseAddress(payTo);
     const { origin } = new URL(offer.resource.url);
     return enter(state, { order: args.order, origin, payTo, asset, amount }, now, perHour, offer);
 }
@@ -255,7 +287,7 @@ function enter(state, args, now, perHour = Infinity, offer = undefined) {
     requireThat(units(args.amount) > 0n, 'invalid_units');
     const { grant } = state;
     requireThat(grant && !grant.paused, 'inactive');
-    const payer = offer ? grant.base : grant.payer;
+    const payer = offer ? usdcAccount(grant, args.asset) : grant.payer;
     requireThat(!sameAccount(args.payTo, payer), 'invalid_address');
     const existing = Object.values(state.orders).find((x) => x.order === args.order && isOwn(state, x));
     if (existing) {
@@ -319,6 +351,7 @@ module.exports = {
     networks,
     isUsdc,
     usdcNetwork,
+    usdcAccount,
     address,
     sameAccount,
     empty,

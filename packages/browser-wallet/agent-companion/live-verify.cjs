@@ -471,6 +471,63 @@ async function usdcRules() {
     assert.deepEqual([stored.origin, stored.offer.accepted.amount], ['https://api.shop.example', '5']);
     await agent('cancel_proposal', { id: x2.id });
     await assert.rejects(agent('pay_x402', { order: 'x3', payment_required: both(undefined) }), /invalid_offer/);
+
+    // USDC on Solana has an account of its own. The service pays the network fee, so it has to name who does.
+    const mint = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+    const sol = 'AqynRZwvVqUPRwRJXvm6odUb3t93fDjnWe3p6BeuUFxD';
+    const seller = 'CqMbRgMuEhQi9BUS8xP44Wk5nENm48FqJnfjEi4eNb1k';
+    const feePayer = 'CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5';
+    const onSolana = {
+        scheme: 'exact',
+        network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+        asset: mint,
+        amount: '400000',
+        payTo: seller,
+        maxTimeoutSeconds: 60,
+        extra: { feePayer, transactionVersions: [0, 1] },
+    };
+    const assets = { 'sol:USDC': limits };
+    await assert.rejects(allow({}, { assets }), /unsupported_asset/);
+    for (const wrong of [base, shop, `${sol}1`, sol.slice(2), '1'.repeat(44), 5])
+        await assert.rejects(allow({ sol: wrong }, { assets }), /invalid_address/);
+    await assert.rejects(allow({ sol }, { assets, recipients: [sol] }), /invalid_recipients/);
+    await allow({ sol, base: undefined }, { assets, recipients: [shop, seller] });
+    await assert.rejects(buy('s0'), /unsupported_offer/);
+    for (const change of [
+        { network: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' },
+        { asset: mint.toLowerCase() },
+        { asset: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+        { scheme: 'upto' },
+    ])
+        await assert.rejects(buy('s0', { ...onSolana, ...change }), /unsupported_offer/);
+    for (const change of [
+        { feePayer: undefined },
+        { feePayer: base },
+        { splits: [{ payTo: sol, amount: '1' }] },
+        { splits: 'x' },
+        { ataCreationRequired: true },
+        { transactionVersions: [1] },
+        { memo: 'x'.repeat(257) },
+        { memo: 5 },
+    ])
+        await assert.rejects(buy('s0', { ...onSolana, extra: { ...onSolana.extra, ...change } }), /unsupported_offer/);
+    await assert.rejects(buy('s0', { ...onSolana, extra: { feePayer: sol } }), /invalid_address/);
+    await assert.rejects(buy('s0', { ...onSolana, payTo: sol }), /invalid_address/);
+    for (const to of [payTo, shop, seller.slice(2)])
+        await assert.rejects(buy('s0', { ...onSolana, payTo: to }), /invalid_address/);
+    await assert.rejects(buy('s0', { ...onSolana, payTo: feePayer }), /recipient_blocked/);
+    await assert.rejects(buy('s0', { ...onSolana, amount: '1000001' }), /over_limit/);
+    const s1 = await buy('s1', { ...onSolana, extra: { ...onSolana.extra, memo: 'order 7' } });
+    assert.deepEqual([s1.network, s1.asset], [onSolana.network, 'sol:USDC']);
+    const [held] = (await agent('get_budget')).assets;
+    assert.deepEqual([held.network, held.payer, held.tool], [onSolana.network, sol, 'pay_x402']);
+    await wallet('claim', { id: s1.id, fee: '0' });
+    await wallet('signed', { ...signed, id: s1.id, hash: 'ae'.repeat(32) });
+    // The wallet needs the signed transaction again to find it on the chain.
+    const open1 = (await wallet('status', {})).orders.find((o) => o.id === s1.id);
+    assert.deepEqual([open1.payment, open1.payer], ['c2lnbmVk', sol]);
+    await wallet('settle', { id: s1.id, outcome: 'rejected', block });
+    assert.equal((await wallet('status', {})).books['sol:USDC'].spent, '0');
 }
 
 /** The bundle, agent settings, SQLite, native frames and MCP in separate processes with a disposable home. */

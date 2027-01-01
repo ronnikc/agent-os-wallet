@@ -3,7 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useAsyncMemo } from 'wallet-common-helpers';
 import { grpcClientAtom } from '@popup/store/settings';
 import { usePrivateKey } from '@popup/shared/utils/account-helpers';
-import { usdcNetworks } from '@shared/evm/base';
+import { usdcNetworks } from '@shared/usdc';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import {
     adopt,

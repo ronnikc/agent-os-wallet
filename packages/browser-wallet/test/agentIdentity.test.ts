@@ -17,7 +17,7 @@ import {
     TransactionHash,
     verifyMessageSignature,
 } from '@concordium/web-sdk';
-import { baseSepolia, xdcApothem } from '@shared/evm/base';
+import { baseSepolia, deriveAccount, solanaDevnet, xdcApothem } from '@shared/usdc';
 import { deriveEvmAccount, fromHex, parseAddress, signText, toHex } from '@shared/evm/signing';
 import {
     checkSponsorship,
@@ -539,6 +539,38 @@ describe('live Agent ID', () => {
         expect(referenceBytes(testnetRegistry, BigInt(2401))).toBe('08610900000000000000');
         expect(() => keyRegistration({ ...key, hex: hex.slice(2) }, `0x${signature}`)).toThrow();
         expect(() => keyRegistration({ ...key, namespace: 'eip155:1\nScheme: x' }, `0x${signature}`)).toThrow();
+    });
+
+    // Made with `build_cis8_text_message` of Concordium's own registry service.
+    test('the account on Solana is linked with the text and the key type for Solana', async () => {
+        const { state, client } = chain(testnetRegistry);
+        const text = keyText(
+            testnetRegistry,
+            AccountAddress.fromBase58('4QvZXeKbWf1GYVSBuKnpPmFnfU9VB8eYQgSEPFh1JpFQc7kaih'),
+            solanaDevnet.id,
+            'CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t'
+        );
+        expect(text).toBe(
+            'Allow the Concordium account below to register ownership of the external key identified by:\nCZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t\n\nConcordium account: 4QvZXeKbWf1GYVSBuKnpPmFnfU9VB8eYQgSEPFh1JpFQc7kaih\nConcordium network: ccd:4221332d34e1694168c2a0c0b3fd0f27\nRegistry contract: <12801,0>\nKey namespace: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\nScheme: solana-ed25519-text'
+        );
+        const agent = deriveAccount(solanaDevnet, seed, 'agent');
+        const id = await registerKey(
+            client,
+            testnetRegistry,
+            await start({ token: '2401', linked: true }, testnetRegistry.genesis),
+            secret.owner,
+            solanaDevnet,
+            agent
+        );
+        expect(state.sent).toHaveLength(1);
+        const key = id.links?.[0].key as ExternalKey;
+        expect(key).toMatchObject({ namespace: solanaDevnet.id, type: 'ed25519' });
+        expect(key.hex).toHaveLength(64);
+        expect(() => keyRegistration(key, `0x${'00'.repeat(65)}`)).toThrow();
+        expect(() => keyRegistration({ ...key, type: 'secp256k1-uncompressed' }, `0x${'00'.repeat(64)}`)).toThrow();
+        expect(keyRegistration(key, `0x${'00'.repeat(64)}`)).toContain(
+            Buffer.from('solana-ed25519-text').toString('hex')
+        );
     });
 
     test('the Base account is linked in two sponsored steps, and the link can be ended', async () => {

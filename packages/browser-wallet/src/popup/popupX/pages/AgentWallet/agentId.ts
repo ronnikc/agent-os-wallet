@@ -12,8 +12,9 @@ import {
     TransactionHash,
     TransactionStatusEnum,
 } from '@concordium/web-sdk';
-import type { BaseNetwork } from '@shared/evm/base';
-import { EvmAccount, publicKeyOf, signText } from '@shared/evm/signing';
+import { signSolanaText, solanaPublicKey } from '@shared/solana/wire';
+import type { Account, UsdcNetwork } from '@shared/usdc';
+import { publicKeyOf, signText } from '@shared/evm/signing';
 import { exclusive, readOutcome } from './live';
 import { addProof, deriveKey, readProof } from './postQuantum';
 import {
@@ -34,10 +35,10 @@ import {
     registeredToken,
 } from './registry';
 
-/** `key` and `reference` link an account on Base or XDC to the Agent ID. `unreference` and `revoke` end that link. */
+/** `key` and `reference` link an account on another network to the Agent ID. `unreference` and `revoke` end that link. */
 type Step = 'mint' | 'link' | 'key' | 'reference' | 'unreference' | 'revoke';
 /**
- * An account on Base or XDC that is linked in public. Every network has its own registration. The Agent ID itself can
+ * An account on another network that is linked in public. Every network has its own registration. The Agent ID itself can
  * refer to one of them.
  */
 export type KeyLink = { address: string; key: ExternalKey; registered?: boolean; referenced?: boolean };
@@ -237,13 +238,12 @@ async function registryEvents(client: ConcordiumGRPCClient, registry: Registry, 
 }
 
 /** The account of the agent on one network, before anything about it is public. */
-const keyOn = (network: BaseNetwork, account: EvmAccount): KeyLink => ({
-    address: account.address,
-    key: {
-        namespace: network.id,
-        type: 'secp256k1-uncompressed',
-        hex: publicKeyOf(account.privateKey).slice(2),
-    },
+const keyOn = (network: UsdcNetwork, { address, privateKey }: Account): KeyLink => ({
+    address,
+    key:
+        network.kind === 'solana'
+            ? { namespace: network.id, type: 'ed25519', hex: solanaPublicKey(address) }
+            : { namespace: network.id, type: 'secp256k1-uncompressed', hex: publicKeyOf(privateKey).slice(2) },
 });
 const tokenOf = (id: AgentId) => BigInt(id.token as string);
 const linkOf = (id: AgentId, namespace?: string) => {
@@ -257,8 +257,8 @@ export async function registerKey(
     registry: Registry,
     id: AgentId,
     ownerKey: string,
-    network: BaseNetwork,
-    account: EvmAccount
+    network: UsdcNetwork,
+    account: Account
 ) {
     const on = keyOn(network, account);
     const { namespace } = on.key;
@@ -272,7 +272,10 @@ export async function registerKey(
     const next = await saveId(withLink((await reloaded(id)) ?? id, namespace, { ...on, registered }));
     if (registered) return next;
     const text = keyText(registry, owner, namespace, on.address);
-    const message = keyRegistration(on.key, signText(text, account.privateKey));
+    const message = keyRegistration(
+        on.key,
+        (network.kind === 'solana' ? signSolanaText : signText)(text, account.privateKey)
+    );
     const prepare = () => prepareCall(client, registry, owner, 'CIS-8.registerExternalKey', message);
     return sendCall(client, registry, next, 'key', ownerKey, prepare, namespace);
 }

@@ -5,6 +5,7 @@ import { Cbor, TokenAmount, TokenId } from '@concordium/web-sdk/plt';
 import { generateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { mainnet, testnet } from '@shared/constants/networkConfiguration';
+import vectors from './solanaVectors.json';
 
 const payer = '4inf4g36xDEQmjxDbbkqeHD2HNg9v7dohXUDH5S9en4Th53kxm';
 const owner = AccountAddress.fromBuffer(new Uint8Array(32).fill(3).buffer).address;
@@ -48,6 +49,33 @@ const answerBase = (contract: string, method: string, params: { to: string; data
     if (data.startsWith('0x70a08231')) return hex(base.balance);
     const here = !base.only || base.only === `${to}:${data.slice(34, 74)}`;
     return hex(here && base.used.has(data.slice(-64)) ? 1 : 0);
+};
+/** Solana Devnet, where only the holders have an account for USDC. */
+const solanaChain = { holders: [] as string[], collected: '' };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const answerSolana = (wire: typeof import('@shared/solana/wire'), method: string, [list]: any[]) => {
+    const tokens = solanaChain.holders.map((h) => wire.tokenAccountOf(h, vectors.mint));
+    const read = (address: string) => {
+        const i = tokens.indexOf(address);
+        if (i < 0) return null;
+        const data = Buffer.alloc(165);
+        data.set(wire.fromBase58(vectors.mint), 0);
+        data.set(wire.fromBase58(solanaChain.holders[i]), 32);
+        data.writeUInt32LE(50000000, 64);
+        data[108] = 1;
+        return { owner: wire.tokenProgram, lamports: 1, data: [data.toString('base64'), 'base64'] };
+    };
+    const found = { signature: 'x', slot: 7, err: null, blockTime: Date.now() / 1000 };
+    const answers: Record<string, () => unknown> = {
+        getMultipleAccounts: () => ({ value: list.map(read) }),
+        getLatestBlockhash: () => ({ value: { blockhash: vectors.blockhash, lastValidBlockHeight: 9 } }),
+        getEpochInfo: () => ({ absoluteSlot: 7, blockHeight: 7 }),
+        getSignaturesForAddress: () => (solanaChain.collected ? [found] : []),
+        getTransaction: () => ({ transaction: [solanaChain.collected, 'base64'] }),
+        getBlock: () => ({ blockhash: vectors.blockhash }),
+        getBlockTime: () => 1,
+    };
+    return answers[method]();
 };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mocked = (value: unknown) => value as any;
@@ -285,6 +313,11 @@ describe('automatic agent payments', () => {
             });
         Object.assign(base, { balance: BigInt(50000000), used: new Set(), only: '', final: 0, down: false });
         globalThis.fetch = jest.fn(async (url, init) => {
+            if (url === 'https://api.devnet.solana.com') {
+                const { method, params } = JSON.parse(String(init?.body));
+                const result = answerSolana(await import('@shared/solana/wire'), method, params);
+                return { json: async () => ({ result }) } as Response;
+            }
             const contract = servers[String(url)];
             if (base.down || !contract) throw new Error('offline');
             const { method, params } = JSON.parse(String(init?.body));
@@ -526,7 +559,7 @@ describe('automatic agent payments', () => {
         clock.mockRestore();
     });
 
-    describe('in USDC on Base and XDC', () => {
+    describe('in USDC', () => {
         const dollars = { decimals: 6, per: '1000000', daily: '2500000', total: '9000000', count: 9 };
         const offer = {
             scheme: 'exact',
@@ -681,6 +714,52 @@ describe('automatic agent payments', () => {
             base.used.add(nonceOf(signed.payment_signature));
             expect((await settled(id)).status).toBe('finalized');
         });
+
+        test('a payment on Solana comes from its own account, and is paid once the shop collected it', async () => {
+            const wire = await import('@shared/solana/wire');
+            const { address, privateKey } = wire.deriveSolanaAccount(seed, 1);
+            const solana = { 'sol:USDC': dollars };
+            const profile = { ...grant({ assets: solana, recipients: null }), sol: merchant };
+            const save = async (change: object) => {
+                ({ epoch } = await live.callCompanion('configure', { epoch, profile: { ...profile, ...change } }));
+            };
+            await save({ sol: vectors.accounts[0] });
+            expect(await ask({ action: 'start', passcode })).toMatchObject({ active: false });
+            await save({ sol: address });
+            await turnOn();
+            const extra = { feePayer: vectors.transactions[0].feePayer, memo: 'order 7' };
+            const change = { network: 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', asset: vectors.mint, extra };
+            // The address of the shop is valid, but it has no account for USDC.
+            const [, unknown, shopAddress] = vectors.accounts;
+            solanaChain.holders = [address, shopAddress];
+            const missing = await answered(await order('zero', { ...change, payTo: unknown }));
+            expect(missing).toMatchObject({ status: 'declined', reason: 'unknown_recipient' });
+            const id = await order('one', { ...change, payTo: shopAddress });
+            const signed = await answered(id);
+            expect(signed).toMatchObject({ status: 'submitted', asset: 'sol:USDC' });
+            const { payload, accepted } = open(signed.payment_signature);
+            expect(accepted.extra).toEqual(extra);
+            const message = wire.messageOf(payload.transaction);
+            expect(message).toEqual(
+                wire.transferMessage({
+                    feePayer: extra.feePayer,
+                    from: address,
+                    to: shopAddress,
+                    mint: vectors.mint,
+                    amount: BigInt(1000000),
+                    decimals: 6,
+                    blockhash: vectors.blockhash,
+                    memo: 'order 7',
+                    units: 400000,
+                    microLamportsPerUnit: BigInt(1),
+                })
+            );
+            expect(wire.signMessage(message, { address, privateKey }).raw).toBe(payload.transaction);
+            expect((await status(id)).status).toBe('submitted');
+            solanaChain.collected = payload.transaction;
+            expect((await settled(id)).status).toBe('finalized');
+            expect(JSON.stringify(store)).not.toContain(Buffer.from(privateKey).toString('hex'));
+        }, 20000);
 
         test.each([
             ['another network', { asset: 'xdc:USDC' }],

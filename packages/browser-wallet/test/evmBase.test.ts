@@ -10,9 +10,10 @@ import {
     loadTransfers,
     prepareTransfer,
     sendTransfer,
+    solanaDevnet,
     usdcNetworks,
     xdcApothem,
-} from '../src/shared/evm/base';
+} from '../src/shared/usdc';
 import { deriveEvmAccount } from '../src/shared/evm/signing';
 import vectors from './evmVectors.json';
 
@@ -105,7 +106,7 @@ beforeEach(() => {
 const prepare = (to = shop, amount = 1_000_000n) => prepareTransfer(baseSepolia, owner.address, to, amount);
 
 test('USDC is offered on test networks only, until the Mainnet test', () => {
-    expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem]);
+    expect(usdcNetworks(testnet.genesisHash)).toEqual([baseSepolia, xdcApothem, solanaDevnet]);
     expect(usdcNetworks(mainnet.genesisHash)).toEqual([]);
     expect(usdcNetworks(undefined)).toEqual([]);
 });

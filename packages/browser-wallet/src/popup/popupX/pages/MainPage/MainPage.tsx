@@ -40,7 +40,7 @@ import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from
 import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
-import { usdcNetworks } from '@shared/evm/base';
+import { usdcNetworks } from '@shared/usdc';
 import { tokenQuery } from '../TokenDetails/selection';
 
 /** Hook loading every fungible token added to the account. */

@@ -9,8 +9,7 @@ import { usePrivateKey } from '@popup/shared/utils/account-helpers';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import { useGetTransactionFee, useTransactionSubmit } from '@popup/shared/utils/transaction-helpers';
 import { mainnet } from '@shared/constants/networkConfiguration';
-import { accountIndex, getBalance, isUsdcAsset, USDC_DECIMALS, UsdcAsset, usdcNetworks } from '@shared/evm/base';
-import { deriveEvmAccount, parseAddress } from '@shared/evm/signing';
+import { chainLink, getBalance, isUsdcAsset, USDC_DECIMALS, UsdcAsset, usdcNetworks } from '@shared/usdc';
 import { allowHost, hostReady } from './host';
 import {
     AutomaticRequest,
@@ -41,7 +40,7 @@ import { AgentId, isComplete, loadIds, saveId } from './agentId';
 import { fromUnits, short, toUnits } from './model';
 import { registryOf } from './registry';
 import { Amount, Robot, Row } from './parts';
-import { assetName, assetTitle, checkUsdc, isUsdc, networkOf, paysUsdc, signUsdc } from './usdc';
+import { agentAccounts, assetName, assetTitle, checkUsdc, isUsdc, networkOf, payerOf, usedAccounts } from './usdc';
 
 const views = {
     identity: 'Agent ID',
@@ -192,6 +191,15 @@ function useGuard(onBusy: (busy: boolean) => void) {
     return { busy, error, guarded };
 }
 
+function UsdcExplorerLink({ genesisHash, order }: { genesisHash: string; order: LiveOrder }) {
+    const chain = networkOf(genesisHash, order.asset);
+    return chain ? (
+        <a href={chainLink(chain, 'address', order.payer)} target="_blank" rel="noopener noreferrer">
+            View the account on the chain explorer ↗
+        </a>
+    ) : null;
+}
+
 /** The same approval for USDC. The wallet signs, the agent hands the payment to the shop. */
 function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: ReviewProps) {
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
@@ -201,12 +209,12 @@ function ReviewUsdc({ order, earlier, unfamiliar, grant, send, done, onBusy }: R
         guarded(() =>
             exclusive(async () => {
                 if (!seed) throw new Error('The payer account is not ready. Try again in a moment.');
-                const network = await checkUsdc(genesisHash, order, grant);
+                const sign = await checkUsdc(genesisHash, order, grant);
                 await send('claim', { id: order.id, fee: '0' });
                 try {
                     await send('signed', {
                         id: order.id,
-                        ...signUsdc(network, order, deriveEvmAccount(seed, accountIndex.agent)),
+                        ...sign(agentAccounts(seed)),
                     });
                 } catch {
                     // If the companion did record the signature, it refuses this and the chain decides.
@@ -404,23 +412,19 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const chains = usdcNetworks(network.genesisHash);
     const seed = useDecryptedSeedPhrase();
     /** The agent pays USDC from an account of its own, which comes from the same recovery phrase. */
-    const baseAccount = useMemo(
-        () => (chains.length && seed ? deriveEvmAccount(seed, accountIndex.agent).address : undefined),
-        [chains, seed]
-    );
+    const usdcAccounts = useMemo(() => (chains.length && seed ? agentAccounts(seed) : undefined), [chains, seed]);
     const usdcAssets = Object.keys(grant?.rules.assets ?? {})
         .filter(isUsdcAsset)
         .join();
     const [heldUsdc, setHeldUsdc] = useState<Partial<Record<UsdcAsset, bigint>>>({});
     useEffect(() => {
         let stopped = false;
-        const from = grant?.base;
         setHeldUsdc({});
-        if (from && view === 'home')
+        if (grant && view === 'home')
             chains
                 .filter(({ asset: a }) => usdcAssets.split(',').includes(a))
                 .forEach((chain) =>
-                    getBalance(chain, parseAddress(from)).then(
+                    getBalance(chain, payerOf(grant, chain.asset) ?? '').then(
                         ({ usdc }) => !stopped && setHeldUsdc((held) => ({ ...held, [chain.asset]: usdc })),
                         () => undefined
                     )
@@ -428,7 +432,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
         return () => {
             stopped = true;
         };
-    }, [chains, grant?.base, usdcAssets, view === 'home', state?.orders[0]?.status]);
+    }, [chains, grant?.base, grant?.sol, usdcAssets, view === 'home', state?.orders[0]?.status]);
 
     function go(page: View) {
         setView(page);
@@ -623,7 +627,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
     const pending = state?.orders.find((o) => o.status === 'pending');
     const stuck = state?.orders.find((o) => o.status === 'approved');
     const heldTokens = info?.accountTokens.map((t) => ({ id: t.id.toString(), decimals: t.state.balance.decimals }));
-    const usdcTokens = baseAccount ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
+    const usdcTokens = usdcAccounts ? chains.map((c) => ({ id: c.asset as string, decimals: USDC_DECIMALS })) : [];
     const addable = [...usdcTokens, ...(heldTokens ?? [])].filter((t) => !limits[t.id]);
     const paysItself = Boolean(grant?.rules.automatic && session.active);
     const active = grant && !grant.paused && (!grant.rules.expires || grant.rules.expires > Date.now());
@@ -1010,7 +1014,7 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                             client: agent,
                                             rules,
                                             ...(agentId ? { agentId } : {}),
-                                            ...(paysUsdc(rules) ? { base: baseAccount } : {}),
+                                            ...(usdcAccounts ? usedAccounts(rules, usdcAccounts) : {}),
                                         },
                                     });
                                     if (joining)
@@ -1232,16 +1236,8 @@ export default function LiveAgent({ accounts, current, close, resume, review, cr
                                     </Row>
                                 )}
                                 <small>{selected.origin}</small>
-                                {isUsdc(selected) && selected.hash && (
-                                    <a
-                                        href={`${networkOf(selected.network, selected.asset)?.explorer}/address/${
-                                            selected.payer
-                                        }`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                    >
-                                        View the account on the chain explorer ↗
-                                    </a>
+                                {isUsdcAsset(selected.asset) && selected.hash && (
+                                    <UsdcExplorerLink genesisHash={selected.network} order={selected} />
                                 )}
                                 {selected.hash && !isUsdc(selected) && (
                                     <>
