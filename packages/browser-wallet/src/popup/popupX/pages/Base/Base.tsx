@@ -20,6 +20,7 @@ import {
     Account as UsdcAccount,
     agentIndex,
     Balance,
+    canBuy,
     canClaim,
     canMove,
     deriveAccount,
@@ -29,8 +30,10 @@ import {
     followMoves,
     followTransfers,
     getBalance,
+    intentsLink,
     loadHistory,
     loadTransfers,
+    LARGEST_PURCHASE,
     largestMove,
     Move,
     MOVE_FEE_PERCENT,
@@ -49,15 +52,21 @@ import {
     SMALLEST_MOVE,
     USDC_DECIMALS,
     UsdcNetwork,
+    usdcNetworkOf,
     usdcNetworks,
 } from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
 import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
+import Plus from '@assets/svgX/plus.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
 import { isLate, networkName, paymentsOf, usdc } from './payments';
 
 const REFRESH = 8000;
 // A fee is rounded up, so that the screen never shows less than what can be taken.
+const deliveryBy = ({ buys, byIntents }: PreparedMove) => {
+    if (buys) return 'buyDelivery';
+    return byIntents ? 'deliveryIntents' : 'delivery';
+};
 function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) {
     const unit = 10n ** BigInt(coinDecimals - 9);
     return formatTokenAmount((amount + (up ? unit - 1n : 0n)) / unit, 9, 2);
@@ -76,15 +85,18 @@ type ViewProps = {
     /** The address of the same holder on another network. */
     addressOn: (other: UsdcNetwork, index: number) => string;
     targets: UsdcNetwork[];
+    /** The networks whose coin USDC can buy here, and whether it can be bought for this one from elsewhere. */
+    shops: UsdcNetwork[];
+    buyable: boolean;
 };
-function Account({ network, holders, selected, addressOn, targets }: ViewProps) {
+function Account({ network, holders, selected, addressOn, targets, shops, buyable }: ViewProps) {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
     const copy = useCopyAddress();
     // The page of an agent leads straight to the account that the owner should fill.
     const state = useLocation().state as { receive?: string } | null;
     const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
     const [holder, setHolder] = useState(asked < 0 ? selected : asked);
-    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move' | 'claim'>(
+    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move' | 'buy' | 'claim'>(
         asked < 0 ? 'overview' : 'receive'
     );
     const [balance, setBalance] = useState<Balance>();
@@ -164,8 +176,10 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
     }, [network, account.address, held]);
     /** Moves to this account that Circle did not deliver in time. The owner can do it. */
     const overdue = moves.filter(
-        (m) => isLate(m) && m.target === network.id && m.to === account.address && canClaim(network)
+        (m) => isLate(m) && !m.deposit && m.target === network.id && m.to === account.address && canClaim(network)
     );
+    /** The same for NEAR Intents. Only its own help can do something then. */
+    const stuck = moves.filter((m) => !!m.deposit && m.status === 'delivering' && (isLate(m) || m.trouble));
     const payments = paymentsOf(
         t,
         network,
@@ -207,10 +221,15 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             const wanted = readAmount();
             setPrepared(await prepareTransfer(network, account.address, to.trim(), wanted));
         });
+    const [buys, moving] = [view === 'buy', view === 'move' || view === 'buy'];
+    const openMove = (next: 'move' | 'buy', list: UsdcNetwork[]) => {
+        setTarget(list[0]);
+        setView(next);
+    };
     const checkMove = (other: UsdcNetwork) =>
         attempt(async () => {
             const wanted = readAmount();
-            setMove(await prepareMove(network, other, account.address, addressOn(other, index), wanted));
+            setMove(await prepareMove(network, other, account.address, addressOn(other, index), wanted, buys));
         });
     const confirmMove = (wanted: PreparedMove) =>
         attempt(async () => {
@@ -238,7 +257,11 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
             setAmount('');
             leave();
         });
-    const largest = largestMove(network);
+    const largest = buys ? LARGEST_PURCHASE : target && largestMove(network, target);
+    /** Who brings USDC to the chosen network. */
+    const byIntents = network.kind === 'near' || target?.kind === 'near';
+    const moveNote = byIntents ? 'moveNoteIntents' : 'moveNote';
+    const limitNote = largest === undefined ? 'moveLeast' : 'moveMost';
     const problem = error && <ErrorMessage className="base-x__error">{error}</ErrorMessage>;
 
     return (
@@ -271,6 +294,9 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
                         {balance?.closed && <Text.Capture>{t('closed', { coin: network.coin })}</Text.Capture>}
+                        {balance?.coin === 0n && buyable && (
+                            <Text.Capture>{t('buyElsewhere', { coin: network.coin })}</Text.Capture>
+                        )}
                         {isAgent && <Text.Capture>{t('agentNote')}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
@@ -284,10 +310,41 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                                 <Button.IconTile
                                     icon={<Transfer />}
                                     label={t('move')}
-                                    onClick={() => setView('move')}
+                                    onClick={() => openMove('move', targets)}
+                                />
+                            )}
+                            {shops.length > 0 && (
+                                <Button.IconTile
+                                    icon={<Plus />}
+                                    label={t('buy')}
+                                    onClick={() => openMove('buy', shops)}
                                 />
                             )}
                         </div>
+                        {stuck.map((m) => (
+                            <Card key={m.hash} className="base-x__late">
+                                <Text.Main>
+                                    {t(m.buys ? 'buyLate' : 'stuckTitle', {
+                                        network: networkName(m.target),
+                                        coin: usdcNetworkOf(m.target)?.coin,
+                                    })}
+                                </Text.Main>
+                                <Text.Capture>
+                                    {t(m.trouble ? 'stuckTrouble' : 'stuckNote', {
+                                        amount: usdc(BigInt(m.amount) - BigInt(m.fee)),
+                                        deposit: m.deposit,
+                                    })}
+                                </Text.Capture>
+                                <a
+                                    className="base-x__explorer"
+                                    href={intentsLink(m.deposit as string)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                >
+                                    {t('stuckLink')}
+                                </a>
+                            </Card>
+                        ))}
                         {overdue.map((m) => (
                             <Card key={m.hash} className="base-x__late">
                                 <Text.Main>{t('lateTitle', { network: networkName(m.source) })}</Text.Main>
@@ -341,7 +398,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                     <Card type="gradient" className="base-x__receive">
                         <DisplayAsQR value={account.address} bgColor="transparent" className="qr-card" />
                         <Text.Main>{account.address}</Text.Main>
-                        <Text.Capture>{t('onlyBase', { network: network.name })}</Text.Capture>
+                        <Text.Capture>{t('onlyBase', { network: network.name, coin: network.coin })}</Text.Capture>
                         <Text.Capture>{t('linked', { name: holderName })}</Text.Capture>
                         <Button.Secondary label={t('copy')} onClick={() => copy(account.address)} />
                     </Card>
@@ -392,7 +449,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         {problem}
                     </Card>
                 )}
-                {view === 'move' && !move && (
+                {moving && !move && (
                     <form
                         id="base-move"
                         className="base-x__form"
@@ -401,9 +458,9 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             if (target) checkMove(target);
                         }}
                     >
-                        <Text.Main>{t('moveWhere')}</Text.Main>
+                        <Text.Main>{t(buys ? 'buyWhere' : 'moveWhere')}</Text.Main>
                         <div className="base-x__roles" role="radiogroup">
-                            {targets.map((other) => (
+                            {(buys ? shops : targets).map((other) => (
                                 <button
                                     key={other.id}
                                     type="button"
@@ -411,7 +468,7 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                                     aria-checked={other.id === target?.id}
                                     onClick={() => setTarget(other)}
                                 >
-                                    {other.name}
+                                    {buys && other.coin !== other.name ? `${other.coin} · ${other.name}` : other.name}
                                 </button>
                             ))}
                         </div>
@@ -421,12 +478,22 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             value={amount}
                             onChange={(e) => setAmount(e.currentTarget.value)}
                         />
-                        <Text.Capture>{t('moveNote', { name: holderName, percent: MOVE_FEE_PERCENT })}</Text.Capture>
-                        {target && (
+                        <Text.Capture>
+                            {t(buys ? 'buyNote' : moveNote, {
+                                name: holderName,
+                                percent: MOVE_FEE_PERCENT,
+                                network: target?.name,
+                                coin: target?.coin,
+                            })}
+                        </Text.Capture>
+                        {target && !buys && !canMove(target, network) && (
+                            <Text.Capture>{t('moveOneWay', { network: target.name })}</Text.Capture>
+                        )}
+                        {target && !buys && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
                         <Text.Capture>
-                            {t(largest === undefined ? 'moveLeast' : 'moveMost', {
+                            {t(buys ? 'buyMost' : limitNote, {
                                 least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS, 0),
                                 most: largest?.toString(),
                             })}
@@ -434,16 +501,25 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                         {problem}
                     </form>
                 )}
-                {view === 'move' && move && (
+                {moving && move && (
                     <Card className="base-x__review">
-                        <Text.Capture>{t('arrives', { network: move.target.name })}</Text.Capture>
-                        <Text.HeadingBig>{`${usdc(move.least)} USDC`}</Text.HeadingBig>
+                        <Text.Capture>
+                            {t(move.buys ? 'buyArrives' : 'arrives', { network: move.target.name })}
+                        </Text.Capture>
+                        <Text.HeadingBig>
+                            {move.buys
+                                ? `${coinRounded(move.target, move.least)} ${move.target.coin}`
+                                : `${usdc(move.least)} USDC`}
+                        </Text.HeadingBig>
+                        {move.worth !== undefined && (
+                            <Card.RowDetails title={t('buyWorth')} value={`$${usdc(move.worth)}`} />
+                        )}
                         <Card.RowDetails title={t('leaves')} value={`${usdc(move.amount)} USDC`} />
                         <Card.RowDetails
                             title={t('moveFee', { percent: MOVE_FEE_PERCENT })}
                             value={`${usdc(move.fee)} USDC`}
                         />
-                        <Card.RowDetails title={t('delivery')} value={`${usdc(move.delivery)} USDC`} />
+                        <Card.RowDetails title={t(deliveryBy(move))} value={`${usdc(move.delivery)} USDC`} />
                         <Card.RowDetails
                             title={t('fee')}
                             value={t('feeValue', {
@@ -452,7 +528,12 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                             })}
                         />
                         <Card.RowDetails title={t('moveTo', { name: holderName })} value={move.to} />
-                        <Text.Capture>{t('moveFinal')}</Text.Capture>
+                        <Text.Capture>{t(move.buys ? 'buyFinal' : 'moveFinal')}</Text.Capture>
+                        {move.byIntents && (
+                            <Text.Capture>
+                                {t(network.kind === 'evm' ? 'moveBack' : 'moveBackFee', { network: network.name })}
+                            </Text.Capture>
+                        )}
                         {problem}
                     </Card>
                 )}
@@ -478,12 +559,16 @@ function Account({ network, holders, selected, addressOn, targets }: ViewProps) 
                     {view === 'claim' && claim && (
                         <Button.Main label={t('claimConfirm')} onClick={() => confirmClaim(claim)} disabled={busy} />
                     )}
-                    {view === 'move' && !move && (
+                    {moving && !move && (
                         <Button.Main type="submit" form="base-move" label={t('check')} disabled={busy} />
                     )}
-                    {view === 'move' && move && (
+                    {moving && move && (
                         <Button.Main
-                            label={t('moveConfirm', { amount: usdc(move.amount), network: move.target.name })}
+                            label={t(move.buys ? 'buyConfirm' : 'moveConfirm', {
+                                amount: usdc(move.amount),
+                                network: move.target.name,
+                                coin: move.target.coin,
+                            })}
                             onClick={() => confirmMove(move)}
                             disabled={busy}
                         />
@@ -565,6 +650,10 @@ export default function Base() {
                 selected={holders.selected}
                 addressOn={(other, index) => deriveAccount(other, seed, index).address}
                 targets={networks.filter((other) => canMove(network, other))}
+                shops={[...networks.filter((other) => other !== network), network].filter((other) =>
+                    canBuy(network, other)
+                )}
+                buyable={networks.some((other) => other !== network && canBuy(other, network))}
             />
         );
     return (

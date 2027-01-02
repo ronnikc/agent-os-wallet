@@ -142,6 +142,8 @@ export type SolanaTransfer = {
     memo?: string;
     /** Open the token account of the recipient. The fee payer pays for it. */
     open?: boolean;
+    /** A second payment of the same sender. */
+    also?: { to: string; amount: bigint };
     /** Limits for computing, which set the part of the fee above the basic fee. */
     units: number;
     microLamportsPerUnit: bigint;
@@ -161,7 +163,7 @@ const transfer = (t: TokenTransfer): Instruction => ({
     ],
     data: concat([12], littleEndian(t.amount, 8), [t.decimals]),
 });
-/** One exact transfer between two standard token accounts, and nothing else that could move money. */
+/** One exact transfer between two standard token accounts, and nothing else that could move money but `also`. */
 export function transferMessage(t: SolanaTransfer): Bytes {
     const open: Instruction = {
         program: associatedProgram,
@@ -179,6 +181,7 @@ export function transferMessage(t: SolanaTransfer): Bytes {
         ...budget(t.units, t.microLamportsPerUnit),
         ...(t.open ? [open] : []),
         transfer(t),
+        ...(t.also ? [transfer({ ...t, ...t.also })] : []),
         ...(t.memo ? [{ program: memoProgram, accounts: [], data: utf8(t.memo) }] : []),
     ]);
 }

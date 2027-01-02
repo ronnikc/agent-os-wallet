@@ -1,0 +1,36 @@
+{
+    "mine": {
+        "dry": false,
+        "swapType": "EXACT_INPUT",
+        "slippageTolerance": 30,
+        "originAsset": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+        "depositType": "ORIGIN_CHAIN",
+        "destinationAsset": "nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1",
+        "amount": "1990000",
+        "refundTo": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+        "refundType": "ORIGIN_CHAIN",
+        "recipient": "1111111111111111111111111111111111111111111111111111111111111111",
+        "recipientType": "DESTINATION_CHAIN",
+        "deadline": "2027-01-01T18:24:54.302Z"
+    },
+    "reply": {
+        "quote": {
+            "amountIn": "1990000",
+            "amountInFormatted": "1.99",
+            "amountInUsd": "1.989532350000",
+            "minAmountIn": "1990000",
+            "amountOut": "1986252",
+            "amountOutFormatted": "1.986252",
+            "amountOutUsd": "1.985785230780",
+            "minAmountOut": "1980293",
+            "timeEstimate": 35,
+            "refundFee": "2400",
+            "withdrawFee": "3401",
+            "deadline": "2027-01-04T18:24:54.302Z",
+            "timeWhenInactive": "2027-01-04T18:24:54.302Z",
+            "depositAddress": "0x7b27c7653e078d53c3f8Ea329A914AE9Ab1D0233"
+        },
+        "signature": "ed25519:2ZMpwh88MZEhWMy8JPLCjk1SmJUEFH2YS1LBigGEs5XkFqkX3QdK5yb27Gmk7YC3SQMk91egpSWBAQ1hQP9sjZDa",
+        "timestamp": "2027-01-01T17:24:54.664Z"
+    }
+}
