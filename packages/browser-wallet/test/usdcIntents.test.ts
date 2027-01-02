@@ -510,6 +510,28 @@ test('if it is late, the account is free again, no fee is taken, and the move st
     expect(world.sent).not.toContain(later?.raw);
 });
 
+test('the amount that arrived is kept, unless it cannot be right', async () => {
+    const arrival = 'B'.repeat(44);
+    world.nearResults[arrival] = { final_execution_status: 'FINAL', status: { SuccessValue: '' } };
+    const ends = async (amountOut: unknown) => {
+        stored = {};
+        world.state = null;
+        await sendMove(onBase, await toNear());
+        world.receipts[(await only(base, onBase.address)).hash] = 1;
+        world.state = { status: 'SUCCESS', swapDetails: { nearTxHashes: [arrival], amountOut } };
+        await followMoves();
+        return only(base, onBase.address);
+    };
+    const { status, least, got } = await ends('1986252');
+    expect([status, got]).toEqual(['arrived', '1986252']);
+    // eslint-disable-next-line no-await-in-loop
+    for (const wrong of [(BigInt(least) - 1n).toString(), '1.98', 1986252, undefined]) {
+        // eslint-disable-next-line no-await-in-loop
+        const move = await ends(wrong);
+        expect([move.status, move.got]).toEqual(['arrived', undefined]);
+    }
+});
+
 test('if the payment to the service fails, nothing left the account', async () => {
     await sendMove(onBase, await toNear());
     world.receipts[(await only(base, onBase.address)).hash] = 0;

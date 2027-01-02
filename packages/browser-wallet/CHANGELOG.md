@@ -18,6 +18,7 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 
 ### Fixed
 
+-   The list of payments shows what arrived from NEAR Intents, not only the least that was promised.
 -   Chrome no longer lists an error for the wallet when a website does not load.
 
 ## 0.9.2

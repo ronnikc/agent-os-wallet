@@ -204,6 +204,8 @@ export type Move = Signed & {
     fee: string;
     delivery: string;
     least: string;
+    /** What arrived, if NEAR Intents said it. */
+    got?: string;
     /** USDC that bought the coin for fees of `target`. `least` counts in that coin. */
     buys?: boolean;
     time: number;
@@ -493,7 +495,9 @@ async function findEnd(
             hashes.map((hash) => confirmArrival(target, move.to, hash).catch(() => undefined))
         );
         const arrival = seen.find(Boolean);
-        return arrival ? { status: 'arrived', arrival } : { trouble: !!state?.failed };
+        // The offer was signed for at least `least`, so a smaller number is a mistake.
+        const got = state?.got && BigInt(state.got) >= BigInt(move.least) ? state.got : undefined;
+        return arrival ? { status: 'arrived', arrival, got } : { trouble: !!state?.failed };
     }
     const found = await readMessage(source, move.hash);
     const arrival = await confirmArrival(target, move.to, found?.destinationMintTxHash ?? found?.forwardTxHash);

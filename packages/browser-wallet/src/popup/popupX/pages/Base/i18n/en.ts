@@ -68,6 +68,7 @@ const t = {
     buyStarted: 'Purchase started',
     buying: 'Buying {{coin}}',
     bought: 'Bought {{coin}}',
+    buyGot: '{{amount}} on {{network}}',
     buyGets: 'at least {{amount}} on {{network}}',
     buyLate: 'Your {{coin}} on {{network}} is late',
     buyElsewhere:
