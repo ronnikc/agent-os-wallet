@@ -55,7 +55,7 @@ import {
 import agentRelayHandler from './agent-relay';
 import './usdc-moves';
 import agentWalletHandler from './agent-wallet';
-import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys } from './memory-store';
+import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys, walletUsed } from './memory-store';
 
 const rpcCallNotAllowedMessage = 'RPC Call can only be performed by whitelisted sites';
 async function isWalletLocked(): Promise<boolean> {
@@ -232,6 +232,9 @@ bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.OpenP
 });
 
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.MemoryStore), createMemoryStoreHandler);
+bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.WalletInUse), ({ payload }) =>
+    walletUsed(Number(payload) || 0)
+);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.SwitchAccount), switchAccount);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentWallet), agentWalletHandler);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentRelay), agentRelayHandler);

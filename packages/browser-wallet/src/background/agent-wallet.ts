@@ -155,7 +155,7 @@ const contexts = chrome.runtime as unknown as ContextQuery;
  */
 let lastOpen = 0;
 export async function forgetPasscode() {
-    const open = await contexts.getContexts?.({ contextTypes: ['POPUP', 'TAB'] });
+    const open = await contexts.getContexts?.({ contextTypes: ['POPUP', 'TAB', 'SIDE_PANEL'] });
     if (!open || open.length) lastOpen = Date.now();
     else if (Date.now() - lastOpen > FORGET_PASSCODE_AFTER && memoryStoreAccess(MemoryStoreKeys.Passcode).get())
         memoryStoreAccess(MemoryStoreKeys.Passcode).set('');

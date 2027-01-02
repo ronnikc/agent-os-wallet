@@ -199,7 +199,7 @@ describe('automatic agent payments', () => {
     const { chrome } = mocked(global);
     let app: ReturnType<typeof companion>;
     let store: Record<string, unknown>;
-    let windows: unknown[];
+    let windows: string[];
     let badge: string;
     let live: typeof import('@popup/popupX/pages/AgentWallet/live');
     let memory: typeof import('@background/memory-store');
@@ -268,7 +268,7 @@ describe('automatic agent payments', () => {
         Object.assign(node, { sent: [], balance: BigInt(100000000), fee: BigInt(1000000), missing: false, tokens: [] });
         Object.assign(node, { down: false, result: 'transfer', genesis: testnet.genesisHash });
         app = companion();
-        windows = [{}];
+        windows = ['SIDE_PANEL'];
         const credential = (address: string, credNumber: number) => ({
             address,
             credNumber,
@@ -322,7 +322,8 @@ describe('automatic agent payments', () => {
             runtime: {
                 sendNativeMessage: (_: string, message: Record<string, unknown>) => send(message),
                 connectNative,
-                getContexts: async () => windows,
+                getContexts: async ({ contextTypes }: { contextTypes: string[] }) =>
+                    windows.filter((w) => contextTypes.includes(w)),
             },
         };
         const queues: Record<string, Promise<unknown>> = {};

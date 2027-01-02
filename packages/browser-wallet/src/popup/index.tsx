@@ -8,6 +8,7 @@ import Root from './shell/Root';
 import './index.scss';
 import { popupMessageHandler } from './shared/message-handler';
 import { keepNewestSidePanel } from './shared/side-panel';
+import { stayUnlocked } from './shared/stay-unlocked';
 
 const container = document.getElementById('root');
 
@@ -18,6 +19,7 @@ popupMessageHandler.handleMessage(
 );
 
 keepNewestSidePanel();
+stayUnlocked();
 
 if (!container) {
     throw new Error('Expected container DOM node to be defined');
