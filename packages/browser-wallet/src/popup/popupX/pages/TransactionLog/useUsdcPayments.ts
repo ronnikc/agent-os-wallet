@@ -63,7 +63,7 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
                             network,
                             address,
                             {
-                                moves: network.token ? [] : await movesOf(network, address),
+                                moves: await movesOf(network, address),
                                 transfers: await loadTransfers(network, address),
                                 found: await loadHistory(network, address),
                             },

@@ -18,13 +18,14 @@ const paypal = (contract: string) => token('PYUSD', 'PayPal USD', contract, 6, n
 /**
  * Tokens that the owner can add without looking for an address. Each one was compared with its issuer:
  * https://developers.circle.com/stablecoins/eurc-contract-addresses, https://tether.to/en/supported-protocols,
- * https://solana.com/pyusd, and the list of Optimism for what its bridge brings to Base.
+ * https://solana.com/pyusd, https://docs.cdp.coinbase.com for cbBTC, and the list of Optimism for what its bridge brings to Base.
  */
 const lists: Record<string, Token[]> = {
     [base.id]: [
         euro('0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42'),
         token('USDT', 'Tether USD', '0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2'),
         token('WETH', 'Wrapped Ether', '0x4200000000000000000000000000000000000006', 18),
+        token('cbBTC', 'Coinbase Wrapped BTC', '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf', 8),
     ],
     [solana.id]: [
         euro('HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr'),
@@ -56,6 +57,8 @@ export function withToken(network: UsdcNetwork, wanted: Token): UsdcNetwork {
     views.set(key, view);
     return view;
 }
+/** Whether two views of networks are about the same token, or both about USDC. */
+export const sameToken = (a?: Token, b?: Token) => (a && b ? same(a.contract, b.contract) : a === b);
 const usdcAddress = (network: UsdcNetwork) => {
     if (network.kind === 'evm') return network.usdc.contract;
     return network.kind === 'solana' ? network.mint : network.contract;

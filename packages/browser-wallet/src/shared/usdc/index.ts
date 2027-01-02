@@ -26,7 +26,7 @@ export { findHistory, loadHistory };
 export * from './networks';
 export * from './bridge';
 export * from './claim';
-export { canBuy, intentsLink, LARGEST_PURCHASE } from './intents';
+export { canBuy, intentsLink, isStable, LARGEST_BY_INTENTS, LARGEST_PURCHASE, swapOf } from './intents';
 export { addedTo, isAdded, isKnown, knownTokens, readToken, withToken } from './tokens';
 export type { AddedToken } from './tokens';
 export { unitOf, USDC_DECIMALS } from './network';

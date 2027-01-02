@@ -138,6 +138,7 @@ export async function prepareDeposit(network: NearNetwork, from: string) {
     if (!(await readKey(network, from)))
         throw new NetworkError(`Moving needs a little ${network.coin} on ${network.name} for the network fee.`);
     const { price, storage } = await readPrices(network);
+    const forTransfer = network.token ? gas.anyTransfer : gas.transfer;
     const sign = async (account: Account, deposit: Part, fee: Part) => {
         const key = await readKey(network, from);
         if (!key) throw new NetworkError('The account cannot send at the moment. Try again.');
@@ -150,12 +151,12 @@ export async function prepareDeposit(network: NearNetwork, from: string) {
         };
         const actions = [
             register,
-            ...[deposit, fee].filter((p) => p.amount > 0n).map((p) => transferCall(p.to, p.amount, gas.transfer)),
+            ...[deposit, fee].filter((p) => p.amount > 0n).map((p) => transferCall(p.to, p.amount, forTransfer)),
         ];
         const to = network.contract;
         return { ...signNearTransaction({ from, to, nonce, blockHash: key.block_hash, actions }, account), nonce };
     };
-    return { cost: (gas.register + 2n * gas.transfer + gas.other) * price + storage + 2n, sign };
+    return { cost: (gas.register + 2n * forTransfer + gas.other) * price + storage + 2n, sign };
 }
 
 const send = (network: NearNetwork, raw: string, until: 'NONE' | 'INCLUDED') =>

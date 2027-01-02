@@ -12,10 +12,13 @@ import * as evm from './evm';
 import {
     Answer,
     canBuy,
+    isStable,
+    isSwap,
     LARGEST_BY_INTENTS,
     LARGEST_PURCHASE,
     prepareIntents,
     readState,
+    swapOf,
     tellService,
     viaIntents,
 } from './intents';
@@ -25,16 +28,20 @@ import {
     Account,
     EvmNetwork,
     NetworkError,
+    notEnough,
     rpc,
     SentTransfer,
     Signed,
     SolanaNetwork,
+    Token,
+    unitOf,
     USDC_DECIMALS,
     UsdcNetwork,
 } from './network';
 import { usdcNetworkOf } from './networks';
 import * as onSolana from './solana';
 import { exclusive, loadMoves, loadSent, saveMoves } from './store';
+import { sameToken } from './tokens';
 
 /**
  * Move USDC to the same owner on another network. Circle takes it back on the first network and issues it on the other
@@ -190,6 +197,8 @@ export type PreparedMove = {
     /** What arrives at least. If it `buys`, that is the coin for fees of the other network, and `worth` is its value. */
     least: bigint;
     buys?: boolean;
+    /** One of the networks has a token in the place of USDC. Then `delivery` and `worth` count in USDC. */
+    swaps?: boolean;
     worth?: bigint;
     /** The most that the first network can take, in its coin. */
     coinFee: bigint;
@@ -208,6 +217,9 @@ export type Move = Signed & {
     got?: string;
     /** USDC that bought the coin for fees of `target`. `least` counts in that coin. */
     buys?: boolean;
+    /** A swap on one network: the token that left or arrives in the place of USDC. */
+    sells?: Token;
+    gets?: Token;
     time: number;
     /** `delivering`: it left the first network for good. `returned`: NEAR Intents could not deliver it, and sent it back. */
     status: 'sent' | 'delivering' | 'arrived' | 'returned' | 'failed' | 'replaced';
@@ -333,6 +345,13 @@ const readBalance = (network: UsdcNetwork, address: string) => {
     if (network.kind === 'near') return near.getBalance(network, address);
     return network.kind === 'solana' ? onSolana.getBalance(network, address) : evm.getBalance(network, address);
 };
+const tooSmall = (symbol?: string) =>
+    new NetworkError(`The smallest amount is ${symbol ? `1 ${symbol}` : 'worth 1 USDC'}.`);
+/** Some networks open an account for each token first. Without one for a token, this wallet takes no fee in it. */
+const takesFee = async (source: UsdcNetwork, treasury: string) => {
+    if (!source.token || source.kind === 'evm') return true;
+    return source.kind === 'near' ? near.canReceive(source, treasury) : onSolana.canReceive(source, treasury);
+};
 /** Everything that has to hold before the owner can confirm. `to` is always an account of the same owner. */
 export async function prepareMove(
     source: UsdcNetwork,
@@ -342,27 +361,47 @@ export async function prepareMove(
     amount: bigint,
     buys = false
 ): Promise<PreparedMove> {
-    if (buys ? !canBuy(source, target) : !canMove(source, target)) throw new NetworkError('Choose another network.');
+    const swapped = !buys && isSwap({ source, target });
+    const possible = () => {
+        if (buys) return !source.token && !target.token && canBuy(source, target);
+        return swapped ? swapOf(source) === target : canMove(source, target);
+    };
+    if (!possible()) throw new NetworkError('Choose another network.');
     if (!isAddressOn(target, to)) throw new NetworkError('This is not a valid address.');
-    if (amount < SMALLEST_MOVE) throw new NetworkError('The smallest amount is 1 USDC.');
-    const largest = buys ? LARGEST_PURCHASE : largestMove(source, target);
-    if (largest !== undefined && amount > largest * unit)
-        throw new NetworkError(`For now you can ${buys ? 'use' : 'move'} at most ${largest} USDC at once.`);
+    const { symbol } = unitOf(source);
+    // A token that is not worth a dollar is measured when its price is known.
+    const counts = isStable(source);
+    if (amount <= 0n || (counts && amount < SMALLEST_MOVE)) throw tooSmall(counts ? symbol : undefined);
+    const most = swapped ? LARGEST_BY_INTENTS : largestMove(source, target);
+    const largest = buys ? LARGEST_PURCHASE : most;
+    if (counts && largest !== undefined && amount > largest * unit)
+        throw new NetworkError(
+            `For now you can ${buys || swapped ? 'use' : 'move'} at most ${largest} ${symbol} at once.`
+        );
     const held = await readBalance(source, from);
-    if (held.usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
+    if (held.usdc < amount) throw notEnough(source);
     if (held.coin === 0n)
         throw new NetworkError(
-            `${buys ? 'This' : 'Moving'} needs a little ${source.coin} on ${source.name} for the network fee.`
+            `${buys || swapped ? 'This' : 'Moving'} needs a little ${source.coin} on ${
+                source.name
+            } for the network fee.`
         );
     // NEAR refuses a transfer to oneself, so the account that receives the fee there pays none.
-    const fee = source.kind === 'near' && from === treasuryOnNear ? 0n : feeOf(amount);
+    const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;
+    const isFree = (source.kind === 'near' && from === treasury) || !(await takesFee(source, treasury));
+    const fee = isFree ? 0n : feeOf(amount);
     const burn = amount - fee;
-    if (buys || viaIntents(source, target)) {
-        const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;
+    if (buys || swapped || viaIntents(source, target)) {
         const order = { source, target, from, to, amount: burn, fee, treasury, buys };
-        const { least, worth, coinFee, sign } = await prepareIntents(order, held);
-        const delivery = burn > worth ? burn - worth : 0n;
-        const parts = { amount, fee, delivery, least, coinFee, ...(buys ? { buys, worth } : {}) };
+        const { least, worth, value, coinFee, sign } = await prepareIntents(order, held);
+        if (swapped && !counts) {
+            if (value < (SMALLEST_MOVE * 98n) / 100n) throw tooSmall();
+            if (value > LARGEST_BY_INTENTS * unit)
+                throw new NetworkError(`For now you can swap at most ${LARGEST_BY_INTENTS} USDC worth at once.`);
+        }
+        const delivery = value > worth ? value - worth : 0n;
+        const what = { ...(buys ? { buys, worth } : {}), ...(swapped ? { swaps: true, worth } : {}) };
+        const parts = { amount, fee, delivery, least, coinFee, ...what };
         return { source, target, from, to, byIntents: true, ...parts, sign };
     }
     if (source.kind === 'near' || target.kind === 'near') throw new NetworkError('Choose another network.');
@@ -435,6 +474,8 @@ export const sendMove = (account: Account, prepared: PreparedMove) =>
             delivery: prepared.delivery.toString(),
             least: prepared.least.toString(),
             ...(prepared.buys ? { buys: true } : {}),
+            ...(source.token ? { sells: source.token } : {}),
+            ...(target.token ? { gets: target.token } : {}),
             time: Date.now(),
             status: 'sent',
         };
@@ -583,10 +624,13 @@ export async function followMoves(): Promise<boolean> {
     await Promise.all(left.map((m) => tellService(m.deposit as string, m.hash)));
     return followMoves();
 }
+/** Whether a move took USDC, or the token in its place, out of an account. */
+export const leaves = (m: Move, network: UsdcNetwork, address: string) =>
+    m.source === network.id && m.from === address && sameToken(m.sells, network.token);
 /** The moves that left or reach an account. */
 export const movesOf = async (network: UsdcNetwork, address: string) =>
     (await loadMoves()).filter(
         (m) =>
-            (m.source === network.id && m.from === address) ||
-            (m.target === network.id && m.to === address && m.status !== 'returned')
+            leaves(m, network, address) ||
+            (m.target === network.id && m.to === address && m.status !== 'returned' && sameToken(m.gets, network.token))
     );

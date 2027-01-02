@@ -2,6 +2,16 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.5
+
+### Added
+
+-   **Swap** USDC for cbBTC on Base or for USDT on Solana, and back. On NEAR you can swap USDT for USDC. It works through NEAR Intents, with 1 to 20 USDC at once for now. Before you confirm, you see the least that arrives, the price and every fee. The fee of this wallet is 0.5%.
+-   What you get is added to your tokens, and **Activity** lists each swap with what arrived. If a swap cannot be delivered, the service sends your money back.
+-   cbBTC is on the short list for Base.
+
+Only you can swap, never an agent.
+
 ## 0.9.4
 
 ### Added

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { DisplayAsQR, useAsyncMemo } from 'wallet-common-helpers';
 import { addedTokensAtom, networkConfigurationAtom } from '@popup/store/settings';
@@ -37,6 +37,9 @@ import {
     followTransfers,
     getBalance,
     intentsLink,
+    isAdded,
+    isStable,
+    LARGEST_BY_INTENTS,
     loadHistory,
     loadTransfers,
     LARGEST_PURCHASE,
@@ -55,7 +58,9 @@ import {
     sendMove,
     sendTransfer,
     SentTransfer,
+    Token,
     SMALLEST_MOVE,
+    swapOf,
     unitOf,
     USDC_DECIMALS,
     UsdcNetwork,
@@ -63,14 +68,16 @@ import {
     usdcNetworks,
 } from '@shared/usdc';
 import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
+import Exchange from '@assets/svgX/arrows-clockwise.svg';
 import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
 import Plus from '@assets/svgX/plus.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
-import { amountOn, isLate, networkName, paymentsOf, usdc } from './payments';
+import { amountOn, isLate, networkName, paymentsOf, soldBy, usdc } from './payments';
 
 const REFRESH = 8000;
 // A fee is rounded up, so that the screen never shows less than what can be taken.
-const deliveryBy = ({ buys, byIntents }: PreparedMove) => {
+const deliveryBy = ({ buys, swaps, byIntents }: PreparedMove) => {
+    if (swaps) return 'swapDelivery';
     if (buys) return 'buyDelivery';
     return byIntents ? 'deliveryIntents' : 'delivery';
 };
@@ -78,13 +85,28 @@ function coinRounded({ coinDecimals }: UsdcNetwork, amount: bigint, up = false) 
     const unit = 10n ** BigInt(coinDecimals - 9);
     return formatTokenAmount((amount + (up ? unit - 1n : 0n)) / unit, 9, 2);
 }
+/** What one of the token costs in USDC, or brings, with every fee and the least that arrives. */
+function worstRate({ source, target, amount, least }: PreparedMove) {
+    const [token, tokens, paid] = source.token ? [source.token, amount, least] : [target.token, least, amount];
+    return token && tokens ? (paid * 10n ** BigInt(token.decimals)) / tokens : 0n;
+}
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Unable to complete this step.');
 
 const dateOf = (time: number) =>
     new Date(time).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
+const confirmText = ({ buys, swaps }: PreparedMove) => {
+    if (swaps) return 'swapConfirm';
+    return buys ? 'buyConfirm' : 'moveConfirm';
+};
+const lateTitle = (m: Move) => {
+    if (m.sells || m.gets) return 'swapLate';
+    return m.buys ? 'buyLate' : 'stuckTitle';
+};
+const symbolsOf = (from?: Token, to?: Token) => ({ from: from?.symbol ?? 'USDC', to: to?.symbol ?? 'USDC' });
+
 /** Every Concordium account has USDC accounts of its own. An agent pays from those of its Concordium account. */
-type Holder = { name: string; index: number; isAgent: boolean; account: UsdcAccount };
+type Holder = { name: string; index: number; isAgent: boolean; account: UsdcAccount; owner?: string };
 type ViewProps = {
     network: UsdcNetwork;
     holders: Holder[];
@@ -103,7 +125,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
     const state = useLocation().state as { receive?: string } | null;
     const asked = holders.findIndex(({ account: { address } }) => address === state?.receive);
     const [holder, setHolder] = useState(asked < 0 ? selected : asked);
-    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move' | 'buy' | 'claim'>(
+    const [view, setView] = useState<'overview' | 'receive' | 'send' | 'move' | 'buy' | 'swap' | 'claim'>(
         asked < 0 ? 'overview' : 'receive'
     );
     const [balance, setBalance] = useState<Balance>();
@@ -119,17 +141,21 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
     const [claim, setClaim] = useState<{ move: Move; prepared: PreparedClaim }>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const { account, isAgent, index, name: holderName } = holders[holder];
+    const { account, isAgent, index, name: holderName, owner } = holders[holder];
+    const [{ loading, value: added }, setAdded] = useAtom(addedTokensAtom);
     // The owner fills the agents, and takes money back.
     const { symbol, decimals } = unitOf(network);
     const isToken = !!network.token;
     // An agent has no use for another token. Its owner only takes back what arrived there.
+    // An agent does not get other tokens, but they can be turned into USDC.
+    const swapped = swapOf(network);
+    const swapTarget = swapped?.token && (isAgent || !owner || loading) ? undefined : swapped;
     const others = holders.filter((h, i) => i !== holder && !(h.isAgent && (isAgent || isToken)));
 
     const refresh = useCallback(async () => {
         const sent = await followTransfers(network, account.address);
         await followMoves();
-        const moved = isToken ? [] : await movesOf(network, account.address);
+        const moved = await movesOf(network, account.address);
         return { sent, moved, held: await getBalance(network, account.address) };
     }, [network, account.address]);
     useEffect(() => {
@@ -137,7 +163,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
         let timer: ReturnType<typeof setTimeout>;
         setBalance(undefined);
         loadTransfers(network, account.address).then((sent) => active && setTransfers(sent));
-        if (!isToken) movesOf(network, account.address).then((moved) => active && setMoves(moved));
+        movesOf(network, account.address).then((moved) => active && setMoves(moved));
         const load = () =>
             refresh()
                 .then(({ sent, moved, held }) => {
@@ -231,19 +257,26 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
             const wanted = readAmount();
             setPrepared(await prepareTransfer(network, account.address, to.trim(), wanted));
         });
-    const [buys, moving] = [view === 'buy', view === 'move' || view === 'buy'];
-    const openMove = (next: 'move' | 'buy', list: UsdcNetwork[]) => {
+    const [buys, swaps] = [view === 'buy', view === 'swap'];
+    const moving = view === 'move' || buys || swaps;
+    const openMove = (next: 'move' | 'buy' | 'swap', list: UsdcNetwork[]) => {
         setTarget(list[0]);
         setView(next);
     };
-    const checkMove = (other: UsdcNetwork) =>
+    const checkMove = (next: UsdcNetwork) =>
         attempt(async () => {
             const wanted = readAmount();
-            setMove(await prepareMove(network, other, account.address, addressOn(other, index), wanted, buys));
+            setMove(await prepareMove(network, next, account.address, addressOn(next, index), wanted, buys));
         });
     const confirmMove = (wanted: PreparedMove) =>
         attempt(async () => {
             await sendMove(account, wanted);
+            const { token, id } = wanted.target;
+            // The owner should see what arrives. If this fails, the swap still went out, and the token can be added by hand.
+            if (token && owner && !isAdded(added, owner, network, token.contract))
+                await Promise.resolve(setAdded([...added, { ...token, network: id, account: owner }])).catch(
+                    () => undefined
+                );
             setMoves(await movesOf(network, account.address));
             setAmount('');
             leave();
@@ -267,11 +300,20 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
             setAmount('');
             leave();
         });
-    const largest = buys ? LARGEST_PURCHASE : target && largestMove(network, target);
+    const mostMoved = target && largestMove(network, target);
+    const largest = { buy: LARGEST_PURCHASE, swap: LARGEST_BY_INTENTS }[view as string] ?? mostMoved;
     /** Who brings USDC to the chosen network. */
     const byIntents = network.kind === 'near' || target?.kind === 'near';
     const moveNote = byIntents ? 'moveNoteIntents' : 'moveNote';
-    const limitNote = largest === undefined ? 'moveLeast' : 'moveMost';
+    const pair = symbolsOf(network.token, target?.token);
+    const words = () => {
+        if (swaps) return ['swapWhere', 'swapNote', isStable(network) ? 'swapMost' : 'swapMostWorth'] as const;
+        if (buys) return ['buyWhere', 'buyNote', 'buyMost'] as const;
+        return ['moveWhere', moveNote, largest === undefined ? 'moveLeast' : 'moveMost'] as const;
+    };
+    const [whereText, noteText, limitText] = words();
+    const ownToken = swapTarget ? 'swapAgent' : 'agentTokenNote';
+    const agentNote = isToken ? ownToken : 'agentNote';
     const shown = (sum: bigint) => (isToken ? `${shortTokenAmount(sum, decimals)} ${symbol}` : amountOn(network, sum));
     const problem = error && <ErrorMessage className="base-x__error">{error}</ErrorMessage>;
 
@@ -310,7 +352,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                         {balance?.coin === 0n && buyable && (
                             <Text.Capture>{t('buyElsewhere', { coin: network.coin })}</Text.Capture>
                         )}
-                        {isAgent && <Text.Capture>{t(isToken ? 'agentTokenNote' : 'agentNote')}</Text.Capture>}
+                        {isAgent && <Text.Capture>{t(agentNote)}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
                             <Button.IconTile
@@ -326,6 +368,13 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                                     onClick={() => openMove('move', targets)}
                                 />
                             )}
+                            {swapTarget && (
+                                <Button.IconTile
+                                    icon={<Exchange />}
+                                    label={t('swap')}
+                                    onClick={() => openMove('swap', [swapTarget])}
+                                />
+                            )}
                             {shops.length > 0 && (
                                 <Button.IconTile
                                     icon={<Plus />}
@@ -337,14 +386,15 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                         {stuck.map((m) => (
                             <Card key={m.hash} className="base-x__late">
                                 <Text.Main>
-                                    {t(m.buys ? 'buyLate' : 'stuckTitle', {
+                                    {t(lateTitle(m), {
                                         network: networkName(m.target),
                                         coin: usdcNetworkOf(m.target)?.coin,
+                                        ...symbolsOf(m.sells, m.gets),
                                     })}
                                 </Text.Main>
                                 <Text.Capture>
                                     {t(m.trouble ? 'stuckTrouble' : 'stuckNote', {
-                                        amount: usdc(BigInt(m.amount) - BigInt(m.fee)),
+                                        amount: soldBy(m, BigInt(m.amount) - BigInt(m.fee)),
                                         deposit: m.deposit,
                                     })}
                                 </Text.Capture>
@@ -477,20 +527,22 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                             if (target) checkMove(target);
                         }}
                     >
-                        <Text.Main>{t(buys ? 'buyWhere' : 'moveWhere')}</Text.Main>
-                        <div className="base-x__roles" role="radiogroup">
-                            {(buys ? shops : targets).map((other) => (
-                                <button
-                                    key={other.id}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={other.id === target?.id}
-                                    onClick={() => setTarget(other)}
-                                >
-                                    {buys && other.coin !== other.name ? `${other.coin} · ${other.name}` : other.name}
-                                </button>
-                            ))}
-                        </div>
+                        <Text.Main>{t(whereText, pair)}</Text.Main>
+                        {!swaps && (
+                            <div className="base-x__roles" role="radiogroup">
+                                {(buys ? shops : targets).map((n) => (
+                                    <button
+                                        key={n.id}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={n.id === target?.id}
+                                        onClick={() => setTarget(n)}
+                                    >
+                                        {buys && n.coin !== n.name ? `${n.coin} · ${n.name}` : n.name}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                         <Input
                             label={t('amount', { symbol })}
                             name="amount"
@@ -498,22 +550,27 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                             onChange={(e) => setAmount(e.currentTarget.value)}
                         />
                         <Text.Capture>
-                            {t(buys ? 'buyNote' : moveNote, {
+                            {t(noteText, {
+                                ...pair,
                                 name: holderName,
                                 percent: MOVE_FEE_PERCENT,
                                 network: target?.name,
                                 coin: target?.coin,
                             })}
                         </Text.Capture>
-                        {target && !buys && (
+                        {target && !buys && !swaps && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
                         <Text.Capture>
-                            {t(buys ? 'buyMost' : limitNote, {
+                            {t(limitText, {
+                                symbol,
                                 least: formatTokenAmount(SMALLEST_MOVE, USDC_DECIMALS, 0),
                                 most: largest?.toString(),
                             })}
                         </Text.Capture>
+                        {target?.token && owner && !isAdded(added, owner, network, target.token.contract) && (
+                            <Text.Capture>{t('swapAdds', pair)}</Text.Capture>
+                        )}
                         {problem}
                     </form>
                 )}
@@ -522,18 +579,27 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                         <Text.Capture>
                             {t(move.buys ? 'buyArrives' : 'arrives', { network: move.target.name })}
                         </Text.Capture>
-                        <Text.HeadingBig>
+                        <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
                             {move.buys
                                 ? `${coinRounded(move.target, move.least)} ${move.target.coin}`
-                                : `${usdc(move.least)} USDC`}
-                        </Text.HeadingBig>
+                                : amountOn(move.target, move.least)}
+                        </Text.DynamicSize>
+                        {move.swaps && !(isStable(move.source) && isStable(move.target)) && (
+                            <Card.RowDetails
+                                title={t('swapRate')}
+                                value={t('swapRateValue', {
+                                    symbol: (move.source.token ?? move.target.token)?.symbol,
+                                    amount: formatTokenAmount(worstRate(move) / 10000n, 2, 2),
+                                })}
+                            />
+                        )}
                         {move.worth !== undefined && (
                             <Card.RowDetails title={t('buyWorth')} value={`$${usdc(move.worth)}`} />
                         )}
-                        <Card.RowDetails title={t('leaves')} value={`${usdc(move.amount)} USDC`} />
+                        <Card.RowDetails title={t('leaves')} value={amountOn(network, move.amount)} />
                         <Card.RowDetails
                             title={t('moveFee', { percent: move.fee ? MOVE_FEE_PERCENT : 0 })}
-                            value={`${usdc(move.fee)} USDC`}
+                            value={amountOn(network, move.fee)}
                         />
                         <Card.RowDetails title={t(deliveryBy(move))} value={`${usdc(move.delivery)} USDC`} />
                         <Card.RowDetails
@@ -543,11 +609,17 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                                 coin: network.coin,
                             })}
                         />
-                        <Card.RowDetails title={t('moveTo', { name: holderName })} value={move.to} />
-                        <Text.Capture>{t(move.buys ? 'buyFinal' : 'moveFinal')}</Text.Capture>
+                        <Card.RowDetails
+                            title={t(move.swaps ? 'swapTo' : 'moveTo', { name: holderName })}
+                            value={move.to}
+                        />
+                        <Text.Capture>{t(move.buys || move.swaps ? 'buyFinal' : 'moveFinal')}</Text.Capture>
                         {move.byIntents && (
                             <Text.Capture>
-                                {t(network.kind === 'evm' ? 'moveBack' : 'moveBackFee', { network: network.name })}
+                                {t(network.kind === 'evm' || !move.fee ? 'moveBack' : 'moveBackFee', {
+                                    network: network.name,
+                                    symbol,
+                                })}
                             </Text.Capture>
                         )}
                         {problem}
@@ -580,8 +652,8 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                     )}
                     {moving && move && (
                         <Button.Main
-                            label={t(move.buys ? 'buyConfirm' : 'moveConfirm', {
-                                amount: usdc(move.amount),
+                            label={t(confirmText(move), {
+                                amount: move.swaps ? amountOn(network, move.amount) : usdc(move.amount),
                                 network: move.target.name,
                                 coin: move.target.coin,
                             })}
@@ -627,22 +699,30 @@ export default function Base() {
     const holders = useAsyncMemo(
         async () => {
             if (!seed || !network) return undefined;
-            const holder = (name: string, index: number, isAgent = false): Holder => ({
+            const holder = (name: string, index: number, isAgent = false, owner?: string): Holder => ({
                 name,
                 index,
                 isAgent,
+                owner,
                 account: deriveAccount(network, seed, index),
             });
             const named = (address?: string) =>
                 credentials.find((c) => c.address === address && c.credName)?.credName ?? t('owner');
             const first = firstAccount(credentials);
-            const list = [holder(named(first), 0)];
+            const list = [holder(named(first), 0, false, first)];
             const agents = await usdcPayers(genesisHash);
             const indexes = await Promise.all(agents.map(({ payer }) => agentIndex(payer)));
             agents.forEach(({ name }, i) => list.push(holder(name, indexes[i], true)));
             const index = current ? await usdcIndex(current, genesisHash, credentials) : 0;
             if (!list.some((h) => h.index === index))
-                list.unshift(holder(displayNameOrSplitAddress(credentials.find((c) => c.address === current)), index));
+                list.unshift(
+                    holder(
+                        displayNameOrSplitAddress(credentials.find((c) => c.address === current)),
+                        index,
+                        false,
+                        current
+                    )
+                );
             // A restored wallet does not know its agents any more, but their money may still be there.
             const forgotten = [
                 ...((await firstAgentPayer()) ? [] : [1]),

@@ -10,6 +10,7 @@ import {
     canMove,
     deriveAccount,
     followMoves,
+    knownTokens,
     largestMove,
     Move,
     movesOf,
@@ -22,7 +23,10 @@ import {
     sendMove,
     sendTransfer,
     solana,
+    solanaDevnet,
+    swapOf,
     UsdcNetwork,
+    withToken,
     xdc,
 } from '../src/shared/usdc';
 import { fromBase58, toBase58, tokenAccountOf } from '../src/shared/solana/wire';
@@ -51,8 +55,11 @@ const feeOnSolana = 'ChivxhrvVrqw1gYTvY9H6FvQLb53ScCYow4EuZtHyW9F';
 const deposits: Record<string, string> = {
     'nep141:base-': '0x917f517027Aa37567EBE5E0D790eaf4eFEc5E3Aa',
     'nep141:sol-5': '6XDQAbEpEAxDkY64n7rfKkCvDuF58G3KLugqBxM3sKfX',
+    'nep141:sol-c': '6XDQAbEpEAxDkY64n7rfKkCvDuF58G3KLugqBxM3sKfX',
+    'nep141:usdt.': 'c52a11d3019e12ca07524c2ce62afb45fc9553cb6db47ad603b0e1db8a162305',
     'nep141:17208': 'c52a11d3019e12ca07524c2ce62afb45fc9553cb6db47ad603b0e1db8a162305',
 };
+const bitcoinOnBase = 'nep141:base-0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf.omft.near';
 const hex = (n: bigint | number) => `0x${n.toString(16)}`;
 const word = (value: string) => value.padStart(64, '0');
 const inHex = (text: string) => Buffer.from(text, 'utf8').toString('hex');
@@ -66,6 +73,7 @@ const world = {
         'nep141:base.omft.near': 644n * 10n ** 12n,
         'nep141:sol.omft.near': 17n * 10n ** 6n,
         'nep141:wrap.near': 388n * 10n ** 21n,
+        [bitcoinOnBase]: 2000n,
     } as Record<string, bigint>,
     asked: [] as any[],
     change: undefined as undefined | ((reply: any) => void),
@@ -79,6 +87,7 @@ const world = {
     nearKey: true,
     registered: true,
     feeAccount: true,
+    feeAccountForToken: true,
     down: false,
     nonce: 7,
 };
@@ -87,12 +96,14 @@ let stored: Record<string, any> = {};
 function offer(request: any) {
     world.asked.push(request);
     const coin = world.coins[request.destinationAsset];
-    const paid = BigInt(request.amount) - world.costs;
+    const price = world.coins[request.originAsset];
+    const value = price ? (BigInt(request.amount) * 1_000_000n) / price : BigInt(request.amount);
+    const paid = value - world.costs;
     const out = coin ? (paid * coin) / 1_000_000n : paid;
     const quote: any = {
         amountIn: request.amount,
         amountInFormatted: 'x',
-        amountInUsd: '1',
+        amountInUsd: (Number(value) / 1e6).toString(),
         minAmountIn: request.amount,
         amountOut: out.toString(),
         amountOutFormatted: 'y',
@@ -115,9 +126,9 @@ function offer(request: any) {
     world.after?.(reply);
     return reply;
 }
-const tokenAccount = (of: string, amount: bigint) => {
+const tokenAccount = (of: string, amount: bigint, mint = solana.mint) => {
     const data = Buffer.alloc(165);
-    data.set(fromBase58(solana.mint), 0);
+    data.set(fromBase58(mint), 0);
     data.set(fromBase58(of), 32);
     data.writeBigUInt64LE(amount, 64);
     data[108] = 1;
@@ -127,9 +138,14 @@ const tokenAccount = (of: string, amount: bigint) => {
         data: [data.toString('base64'), 'base64'],
     };
 };
+const tether = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB';
 const solanaAccounts = (): Record<string, unknown> => ({
     [tokenAccountOf(onSolana.address, solana.mint)]: tokenAccount(onSolana.address, world.usdc),
     ...(world.feeAccount ? { [tokenAccountOf(feeOnSolana, solana.mint)]: tokenAccount(feeOnSolana, 0n) } : {}),
+    [tokenAccountOf(onSolana.address, tether)]: tokenAccount(onSolana.address, world.usdc, tether),
+    ...(world.feeAccountForToken
+        ? { [tokenAccountOf(feeOnSolana, tether)]: tokenAccount(feeOnSolana, 0n, tether) }
+        : {}),
     [onSolana.address]: { owner: '1'.repeat(32), lamports: Number(world.coin / 10n ** 8n), data: ['', 'base64'] },
 });
 function query(p: any) {
@@ -211,6 +227,7 @@ beforeEach(() => {
         nearKey: true,
         registered: true,
         feeAccount: true,
+        feeAccountForToken: true,
         down: false,
         nonce: 7,
     });
@@ -712,5 +729,158 @@ describe('coins for network fees', () => {
         world.coins = { ...world.coins, 'nep141:sol.omft.near': 17n * 10n ** 6n };
         await sendMove(onBase, prepared);
         expect(world.sent).toHaveLength(1);
+    });
+});
+
+describe('swaps', () => {
+    const on = { evm: onBase, solana: onSolana, near: onNear };
+    const swapped = (network: UsdcNetwork) => swapOf(network) as UsdcNetwork;
+    const swap = (source: UsdcNetwork, amount: bigint) =>
+        prepareMove(source, swapped(source), on[source.kind].address, on[source.kind].address, amount);
+    const [onBaseBitcoin, onSolanaTether] = [base, solana].map(swapped);
+    const onNearTether = withToken(nearMainnet, knownTokens(nearMainnet)[0]);
+
+    test('one token on Base and Solana, and back to USDC, on NEAR only back, and with real money only', async () => {
+        expect([onBaseBitcoin, onSolanaTether, onNearTether].map((n) => n.token?.symbol)).toEqual([
+            'cbBTC',
+            'USDT',
+            'USDT',
+        ]);
+        expect([onBaseBitcoin, onSolanaTether, onNearTether].map(swapOf)).toEqual([base, solana, nearMainnet]);
+        expect([xdc, baseSepolia, solanaDevnet, nearTestnet, nearMainnet].map(swapOf)).toEqual(
+            Array(5).fill(undefined)
+        );
+        const other = { contract: `0x${'5'.repeat(40)}`, symbol: 'cbBTC', name: 'cbBTC', decimals: 8 };
+        const copy = withToken(base, other);
+        expect(swapOf(copy)).toBeUndefined();
+        const wrong: [UsdcNetwork, UsdcNetwork][] = [
+            [copy, base],
+            [base, copy],
+            [onBaseBitcoin, solana],
+            [base, onSolanaTether],
+            [onBaseBitcoin, onBaseBitcoin],
+        ];
+        await Promise.all(
+            wrong.map(([a, b]) =>
+                expect(prepareMove(a, b, on[a.kind].address, on[b.kind].address, 2_000_000n)).rejects.toThrow(
+                    'another network'
+                )
+            )
+        );
+        await expect(prepareMove(onBaseBitcoin, base, onBase.address, onBase.address, 4000n, true)).rejects.toThrow(
+            'another network'
+        );
+        expect(world.asked).toHaveLength(0);
+    });
+
+    test('USDC for cbBTC: the owner sees the least and its value, and each page shows its side', async () => {
+        const prepared = await swap(base, 2_000_000n);
+        const out = ((1_990_000n - 4000n) * 2000n) / 1_000_000n;
+        expect(prepared).toMatchObject({ swaps: true, fee: 10_000n, least: (out * 98n) / 100n });
+        expect(prepared.fee + prepared.delivery + (prepared.worth as bigint)).toBe(2_000_000n);
+        await sendMove(onBase, prepared);
+        expect(world.asked.map((r) => [r.dry, r.destinationAsset, r.slippageTolerance])).toEqual([
+            [true, bitcoinOnBase, 200],
+            [false, bitcoinOnBase, 100],
+        ]);
+        expect(world.asked[1]).toMatchObject({ recipient: onBase.address, refundTo: onBase.address });
+        const sent = await only(base, onBase.address);
+        expect(sent).toMatchObject({ source: base.id, target: base.id, gets: { symbol: 'cbBTC', decimals: 8 } });
+        expect(sent.sells).toBeUndefined();
+        expect(await only(onBaseBitcoin, onBase.address)).toEqual(sent);
+        expect(
+            await movesOf(withToken(base, { ...onBaseBitcoin.token!, contract: base.usdc.contract }), onBase.address)
+        ).toHaveLength(0);
+        const arrival = `0x${'ab'.repeat(32)}`;
+        world.receipts[sent.hash] = 1;
+        world.receipts[arrival] = 1;
+        world.state = {
+            status: 'SUCCESS',
+            swapDetails: { destinationChainTxHashes: [{ hash: arrival }], amountOut: '3970' },
+        };
+        await followMoves();
+        expect(await only(base, onBase.address)).toMatchObject({ status: 'arrived', arrival, got: '3970' });
+        expect(world.sent).toContain(sent.later?.raw);
+    });
+
+    test('cbBTC for USDC: the token leaves, also as the fee, and its value has to be 1 to 20 USDC', async () => {
+        // 1,000 of its smallest unit are worth half a dollar here.
+        const prepared = await swap(onBaseBitcoin, 4000n);
+        expect(prepared).toMatchObject({
+            swaps: true,
+            amount: 4000n,
+            fee: 20n,
+            least: ((1_990_000n - 4000n) * 98n) / 100n,
+        });
+        await sendMove(onBase, prepared);
+        const contract = onBaseBitcoin.token!.contract.slice(2).toLowerCase();
+        const sent = await only(onBaseBitcoin, onBase.address);
+        expect(sent).toMatchObject({ sells: { symbol: 'cbBTC' } });
+        expect(sent.gets).toBeUndefined();
+        expect(sent.raw).toContain(contract);
+        expect(sent.raw).toContain(word((3980).toString(16)));
+        expect(sent.later?.raw).toContain(contract);
+        expect(sent.later?.raw).toContain(feeOnBase);
+        expect(await only(base, onBase.address)).toEqual(sent);
+        // USDC cannot be sent before, because both use the same numbers.
+        const sign = async () => ({ raw: '0x', hash: '0x', nonce: 1 });
+        const transfer = { to: `0x${'1'.repeat(40)}`, amount: 1n, fee: 1n, sign };
+        await expect(sendTransfer(base, onBase, transfer)).rejects.toThrow('last transfer');
+        await expect(swap(onBaseBitcoin, 1900n)).rejects.toThrow('worth 1 USDC');
+        await expect(swap(onBaseBitcoin, 0n)).rejects.toThrow('worth 1 USDC');
+        await expect(swap(onBaseBitcoin, 41_000n)).rejects.toThrow('at most 20 USDC worth');
+    });
+
+    test('USDC and USDT: a dollar each, whatever the service says', async () => {
+        world.change = (r) => Object.assign(r.quote, { amountOutUsd: '99', amountInUsd: '0.1' });
+        const prepared = await swap(solana, 2_000_000n);
+        expect(prepared).toMatchObject({ fee: 10_000n, least: (1_986_000n * 995n) / 1000n });
+        expect(prepared.worth).toBe(prepared.least);
+        expect(world.asked[0].slippageTolerance).toBe(50);
+        world.change = undefined;
+        world.costs = 200_000n;
+        await expect(swap(solana, 1_000_000n)).rejects.toThrow('more than a tenth');
+        world.costs = -400_000n;
+        await expect(swap(solana, 1_000_000n)).rejects.toThrow('no price');
+        world.costs = 4000n;
+        await expect(swap(onSolanaTether, 20_000_001n)).rejects.toThrow('at most 20 USDT');
+        await expect(swap(onSolanaTether, 999_999n)).rejects.toThrow('1 USDT');
+        world.usdc = 1n;
+        await expect(swap(onSolanaTether, 2_000_000n)).rejects.toThrow('not enough USDT');
+    });
+
+    test('USDT on Solana: the fee is in the same transaction, and there is none without an account for it', async () => {
+        const inside = (raw: string, amount: bigint) => {
+            const bytes = Buffer.alloc(8);
+            bytes.writeBigUInt64LE(amount);
+            return Buffer.from(raw, 'base64').includes(bytes);
+        };
+        await sendMove(onSolana, await swap(onSolanaTether, 2_000_000n));
+        const paid = await only(onSolanaTether, onSolana.address);
+        expect([inside(paid.raw, 1_990_000n), inside(paid.raw, 10_000n)]).toEqual([true, true]);
+        expect(Buffer.from(paid.raw, 'base64').includes(Buffer.from(fromBase58(tether)))).toBe(true);
+        world.feeAccountForToken = false;
+        stored = {};
+        const free = await swap(onSolanaTether, 2_000_000n);
+        expect(free.fee).toBe(0n);
+        await sendMove(onSolana, free);
+        expect(inside((await only(onSolanaTether, onSolana.address)).raw, 2_000_000n)).toBe(true);
+        expect(world.asked.at(-1)).toMatchObject({ amount: '2000000', refundTo: onSolana.address });
+        // USDC always takes the fee.
+        world.feeAccount = false;
+        await expect(swap(solana, 2_000_000n)).rejects.toThrow('not open yet');
+    });
+
+    test('USDT on NEAR goes through its own contract', async () => {
+        const prepared = await swap(onNearTether, 2_000_000n);
+        expect(prepared.fee).toBe(10_000n);
+        await sendMove(onNear, prepared);
+        const text = Buffer.from((await only(onNearTether, onNear.address)).raw, 'base64').toString('latin1');
+        expect(text).toContain('usdt.tether-token.near');
+        expect(text).toContain('"amount":"1990000"');
+        expect(text).toContain('"amount":"10000"');
+        world.registered = false;
+        stored = {};
+        expect((await swap(onNearTether, 2_000_000n)).fee).toBe(0n);
     });
 });
