@@ -110,6 +110,13 @@ export const relativeRoutes = {
                 navBackSteps: 2,
             },
         },
+        /** A token that the owner added there. */
+        chainToken: {
+            path: 'usdc/:chain/:token',
+            config: {
+                navBackSteps: 3,
+            },
+        },
         onramp: {
             path: 'onramp',
         },

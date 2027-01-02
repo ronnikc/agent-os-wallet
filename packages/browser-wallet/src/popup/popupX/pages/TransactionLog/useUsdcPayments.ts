@@ -3,10 +3,11 @@ import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import { credentialsAtom } from '@popup/store/account';
-import { networkConfigurationAtom } from '@popup/store/settings';
+import { addedTokensAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { firstAccount, usdcIndex, usdcPayers } from '@popup/popupX/pages/AgentWallet/payers';
 import { Payment, paymentsOf } from '@popup/popupX/pages/Base/payments';
 import {
+    addedTo,
     agentIndex,
     deriveAccount,
     findHistory,
@@ -27,6 +28,7 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
     const credentials = useAtomValue(credentialsAtom);
     const seed = useDecryptedSeedPhrase();
+    const { value: added } = useAtomValue(addedTokensAtom);
     const [payments, setPayments] = useState<Payment[]>([]);
 
     useEffect(() => {
@@ -45,7 +47,7 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
                     agents.map(async ({ name, payer }) => ({ name, index: await agentIndex(payer) }))
                 )),
             ];
-            const accounts = networks.map((network) => ({
+            const accounts = [...networks, ...addedTo(added, accountAddress, networks)].map((network) => ({
                 network,
                 address: deriveAccount(network, seed, index).address,
                 names: new Map(
@@ -61,7 +63,7 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
                             network,
                             address,
                             {
-                                moves: await movesOf(network, address),
+                                moves: network.token ? [] : await movesOf(network, address),
                                 transfers: await loadTransfers(network, address),
                                 found: await loadHistory(network, address),
                             },
@@ -79,7 +81,10 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
             const follow = async () => {
                 await Promise.all([
                     followMoves(),
-                    ...accounts.map(({ network, address }) => followTransfers(network, address)),
+                    // This follows the other tokens on the same network as well.
+                    ...accounts
+                        .filter(({ network }) => !network.token)
+                        .map(({ network, address }) => followTransfers(network, address)),
                 ]).catch(() => undefined);
                 await show();
                 if (active) timer = setTimeout(follow, REFRESH);
@@ -97,13 +102,13 @@ export default function useUsdcPayments(accountAddress: string, onMissing: (name
             );
             await follow();
             const missing = (await search).flat();
-            if (active && missing.length) onMissing(missing.join(', '));
+            if (active && missing.length) onMissing([...new Set(missing)].join(', '));
         };
         run().catch(() => undefined);
         return () => {
             active = false;
             clearTimeout(timer);
         };
-    }, [accountAddress, genesisHash, credentials, seed]);
+    }, [accountAddress, genesisHash, credentials, seed, added]);
     return payments;
 }

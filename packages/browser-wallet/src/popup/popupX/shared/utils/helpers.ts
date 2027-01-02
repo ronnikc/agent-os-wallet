@@ -32,6 +32,13 @@ export function formatTokenAmount(amount: bigint, decimals = 0, minDecimals = 2,
     return balanceFormatter.format(`${integer}.${fraction}`);
 }
 
+/** A token amount with at most six decimals, and never more than it is. Small rests only show that there is something. */
+export function shortTokenAmount(amount: bigint, decimals: number) {
+    if (decimals <= 6) return formatTokenAmount(amount, decimals, Math.min(2, decimals));
+    const unit = 10n ** BigInt(decimals - 6);
+    return amount > 0n && amount < unit ? '<0.000001' : formatTokenAmount(amount / unit, 6, 2);
+}
+
 /**
  * Validate the entire input before removing grouping. The formatter uses en-US, so
  * "1,250.50" is valid but interpreting "1,50" as 150 would change the user's amount.

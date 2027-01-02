@@ -12,7 +12,7 @@ import { useFlattenedAccountTokens } from '@popup/pages/Account/Tokens/utils';
 import { getMetadataUnique } from '@shared/utils/token-helpers';
 import { autoAddPltToAccount, contractBalancesFamily, tokensAtom } from '@popup/store/token';
 import { useBlockChainParameters } from '@popup/shared/BlockChainParametersProvider';
-import { displayCcdAsEur, formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
+import { displayCcdAsEur, formatTokenAmount, shortTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import Page from '@popup/popupX/shared/Page';
 import Text from '@popup/popupX/shared/Text';
 import Button from '@popup/popupX/shared/Button';
@@ -40,7 +40,8 @@ import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from
 import { hasBeenSavedSeedAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
-import { coinShort, USDC_DECIMALS, UsdcNetwork } from '@shared/usdc';
+import { coinShort, unitOf, UsdcNetwork } from '@shared/usdc';
+import TokenLetter from '@popup/popupX/shared/TokenLetter';
 import { tokenQuery } from '../TokenDetails/selection';
 import { useUsdcAccount, useUsdcBalance } from './useUsdc';
 
@@ -183,21 +184,23 @@ type UsdcItemProps = { network: UsdcNetwork; seed?: string; index?: number; onCl
 function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
     const { held, failed } = useUsdcBalance(network, seed, index);
-    const amount = held === undefined ? undefined : formatTokenAmount(held.usdc, USDC_DECIMALS, 2, 2);
-    const { coin } = network;
+    const { coin, token } = network;
+    const { symbol, decimals } = unitOf(network);
+    const short = token ? shortTokenAmount : (amount: bigint) => formatTokenAmount(amount, decimals, 2, 2);
+    const amount = held === undefined ? undefined : short(held.usdc, decimals);
     const fees =
         held && (held.coin ? t('fees', { amount: coinShort(network, held.coin), coin }) : t('noFees', { coin }));
-    // One USDC is one dollar. Test money has no value.
-    const worth = amount && (network.test ? t('testMoney') : `$${amount}`);
+    // One USDC is one dollar. Test money has no value, and the wallet knows no price for other tokens.
+    const worth = amount && (network.test ? t('testMoney') : !token && `$${amount}`);
     return (
         <TokenItem
             onClick={onClick}
-            thumbnail={<Usdc />}
-            symbol="USDC"
+            thumbnail={token ? <TokenLetter symbol={symbol} /> : <Usdc />}
+            symbol={symbol}
             network={network.name}
-            fees={fees}
+            fees={token ? undefined : fees}
             balance={amount ?? (failed ? t('unavailable') : '…')}
-            worth={worth}
+            worth={worth || undefined}
         />
     );
 }
@@ -415,6 +418,22 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                                 }
                             />
                         ))}
+                    {usdc.tokens.map((network) => (
+                        <UsdcItem
+                            key={`${network.id} ${network.token?.contract}`}
+                            network={network}
+                            seed={usdc.seed}
+                            index={usdc.index}
+                            onClick={() =>
+                                nav(
+                                    generatePath(absoluteRoutes.home.chainToken.path, {
+                                        chain: network.asset.split(':')[0],
+                                        token: network.token?.contract ?? '',
+                                    })
+                                )
+                            }
+                        />
+                    ))}
                     {tokens.map((token) => (
                         <TokenItem
                             onClick={() =>

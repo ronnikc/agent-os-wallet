@@ -3,7 +3,7 @@ import { useLocation, useParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { DisplayAsQR, useAsyncMemo } from 'wallet-common-helpers';
-import { networkConfigurationAtom } from '@popup/store/settings';
+import { addedTokensAtom, networkConfigurationAtom } from '@popup/store/settings';
 import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
 import Button from '@popup/popupX/shared/Button';
 import Card from '@popup/popupX/shared/Card';
@@ -15,11 +15,17 @@ import { credentialsAtom, selectedAccountAtom } from '@popup/store/account';
 import { displayNameOrSplitAddress } from '@popup/shared/utils/account-helpers';
 import { firstAccount, usdcIndex, usdcPayers } from '@popup/popupX/pages/AgentWallet/payers';
 import { useCopyAddress } from '@popup/popupX/shared/utils/hooks';
-import { formatTokenAmount, normalizeTokenAmount, parseTokenAmount } from '@popup/popupX/shared/utils/helpers';
+import {
+    formatTokenAmount,
+    normalizeTokenAmount,
+    parseTokenAmount,
+    shortTokenAmount,
+} from '@popup/popupX/shared/utils/helpers';
 import {
     Account as UsdcAccount,
     agentIndex,
     Balance,
+    addedTo,
     canBuy,
     canClaim,
     canMove,
@@ -50,6 +56,7 @@ import {
     sendTransfer,
     SentTransfer,
     SMALLEST_MOVE,
+    unitOf,
     USDC_DECIMALS,
     UsdcNetwork,
     usdcNetworkOf,
@@ -59,7 +66,7 @@ import ArrowUp from '@assets/svgX/UiKit/Arrows/arrow-up.svg';
 import Transfer from '@assets/svgX/UiKit/Arrows/up-down-transfer.svg';
 import Plus from '@assets/svgX/plus.svg';
 import ArrowDown from '@assets/svgX/UiKit/Arrows/arrow-down.svg';
-import { isLate, networkName, paymentsOf, usdc } from './payments';
+import { amountOn, isLate, networkName, paymentsOf, usdc } from './payments';
 
 const REFRESH = 8000;
 // A fee is rounded up, so that the screen never shows less than what can be taken.
@@ -114,12 +121,15 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
     const [error, setError] = useState('');
     const { account, isAgent, index, name: holderName } = holders[holder];
     // The owner fills the agents, and takes money back.
-    const others = holders.filter((h, i) => i !== holder && !(isAgent && h.isAgent));
+    const { symbol, decimals } = unitOf(network);
+    const isToken = !!network.token;
+    // An agent has no use for another token. Its owner only takes back what arrived there.
+    const others = holders.filter((h, i) => i !== holder && !(h.isAgent && (isAgent || isToken)));
 
     const refresh = useCallback(async () => {
         const sent = await followTransfers(network, account.address);
         await followMoves();
-        const moved = await movesOf(network, account.address);
+        const moved = isToken ? [] : await movesOf(network, account.address);
         return { sent, moved, held: await getBalance(network, account.address) };
     }, [network, account.address]);
     useEffect(() => {
@@ -127,7 +137,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
         let timer: ReturnType<typeof setTimeout>;
         setBalance(undefined);
         loadTransfers(network, account.address).then((sent) => active && setTransfers(sent));
-        movesOf(network, account.address).then((moved) => active && setMoves(moved));
+        if (!isToken) movesOf(network, account.address).then((moved) => active && setMoves(moved));
         const load = () =>
             refresh()
                 .then(({ sent, moved, held }) => {
@@ -213,8 +223,8 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
         setBusy(false);
     };
     const readAmount = () => {
-        if (normalizeTokenAmount(amount, USDC_DECIMALS) === undefined) throw new Error(t('invalidAmount'));
-        return parseTokenAmount(amount, USDC_DECIMALS);
+        if (normalizeTokenAmount(amount, decimals) === undefined) throw new Error(t('invalidAmount', { decimals }));
+        return parseTokenAmount(amount, decimals);
     };
     const check = () =>
         attempt(async () => {
@@ -262,11 +272,12 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
     const byIntents = network.kind === 'near' || target?.kind === 'near';
     const moveNote = byIntents ? 'moveNoteIntents' : 'moveNote';
     const limitNote = largest === undefined ? 'moveLeast' : 'moveMost';
+    const shown = (sum: bigint) => (isToken ? `${shortTokenAmount(sum, decimals)} ${symbol}` : amountOn(network, sum));
     const problem = error && <ErrorMessage className="base-x__error">{error}</ErrorMessage>;
 
     return (
         <Page className="base-x">
-            <Page.Top heading={t('title', { network: network.name })} />
+            <Page.Top heading={t('title', { symbol, network: network.name })} />
             <Page.Main>
                 <div className="base-x__roles" role="tablist">
                     {holders.map(({ name, account: { address } }, i) => (
@@ -287,17 +298,19 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                 {view === 'overview' && (
                     <>
                         <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
-                            {balance ? `${usdc(balance.usdc)} USDC` : '…'}
+                            {balance ? shown(balance.usdc) : '…'}
                         </Text.DynamicSize>
-                        {balance && !network.test && <Text.Capture>{`$${usdc(balance.usdc)}`}</Text.Capture>}
+                        {balance && !network.test && !isToken && (
+                            <Text.Capture>{`$${usdc(balance.usdc)}`}</Text.Capture>
+                        )}
                         <Text.Capture>
                             {balance && t('coin', { amount: coinRounded(network, balance.coin), coin: network.coin })}
                         </Text.Capture>
-                        {balance?.closed && <Text.Capture>{t('closed', { coin: network.coin })}</Text.Capture>}
+                        {balance?.closed && <Text.Capture>{t('closed', { symbol, coin: network.coin })}</Text.Capture>}
                         {balance?.coin === 0n && buyable && (
                             <Text.Capture>{t('buyElsewhere', { coin: network.coin })}</Text.Capture>
                         )}
-                        {isAgent && <Text.Capture>{t('agentNote')}</Text.Capture>}
+                        {isAgent && <Text.Capture>{t(isToken ? 'agentTokenNote' : 'agentNote')}</Text.Capture>}
                         {problem}
                         <div className="base-x__actions">
                             <Button.IconTile
@@ -398,7 +411,9 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                     <Card type="gradient" className="base-x__receive">
                         <DisplayAsQR value={account.address} bgColor="transparent" className="qr-card" />
                         <Text.Main>{account.address}</Text.Main>
-                        <Text.Capture>{t('onlyBase', { network: network.name, coin: network.coin })}</Text.Capture>
+                        <Text.Capture>
+                            {t('onlyBase', { symbol, network: network.name, coin: network.coin })}
+                        </Text.Capture>
                         <Text.Capture>{t('linked', { name: holderName })}</Text.Capture>
                         <Button.Secondary label={t('copy')} onClick={() => copy(account.address)} />
                     </Card>
@@ -421,7 +436,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                             />
                         ))}
                         <Input
-                            label={t('amount')}
+                            label={t('amount', { symbol })}
                             name="amount"
                             value={amount}
                             onChange={(e) => setAmount(e.currentTarget.value)}
@@ -431,7 +446,9 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                 )}
                 {view === 'send' && prepared && (
                     <Card className="base-x__review">
-                        <Text.HeadingBig>{`${usdc(prepared.amount)} USDC`}</Text.HeadingBig>
+                        <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
+                            {amountOn(network, prepared.amount)}
+                        </Text.DynamicSize>
                         <Card.RowDetails title={t('recipient')} value={prepared.to} />
                         <Card.RowDetails title={t('network')} value={network.name} />
                         <Card.RowDetails
@@ -442,7 +459,9 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                             })}
                         />
                         {prepared.opens && (
-                            <Text.Capture>{t(network.kind === 'near' ? 'registers' : 'opens')}</Text.Capture>
+                            <Text.Capture>
+                                {t(network.kind === 'near' ? 'registers' : 'opens', { symbol })}
+                            </Text.Capture>
                         )}
                         {prepared.first && <Text.Capture>{t('first')}</Text.Capture>}
                         <Text.Capture>{t('final')}</Text.Capture>
@@ -473,7 +492,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                             ))}
                         </div>
                         <Input
-                            label={t('amount')}
+                            label={t('amount', { symbol })}
                             name="amount"
                             value={amount}
                             onChange={(e) => setAmount(e.currentTarget.value)}
@@ -575,7 +594,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                     )}
                     {view === 'send' && prepared && (
                         <Button.Main
-                            label={t('confirm', { amount: usdc(prepared.amount) })}
+                            label={t('confirm', { amount: amountOn(network, prepared.amount) })}
                             onClick={() => confirm(prepared)}
                             disabled={busy}
                         />
@@ -594,12 +613,16 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
 
 export default function Base() {
     const { t } = useTranslation('x', { keyPrefix: 'base' });
-    const { chain } = useParams();
+    const { chain, token } = useParams();
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
     const networks = usdcNetworks(genesisHash);
-    const network = networks.find(({ asset }) => asset.split(':')[0] === chain);
+    const { loading, value: added } = useAtomValue(addedTokensAtom);
     const seed = useDecryptedSeedPhrase();
     const current = useAtomValue(selectedAccountAtom);
+    const network = [...(token ? addedTo(added, current ?? '', networks) : networks)].find(
+        (n) => n.asset.split(':')[0] === chain && n.token?.contract === token
+    );
+    const id = `${network?.id}:${token}:${current}`;
     const credentials = useAtomValue(credentialsAtom);
     const holders = useAsyncMemo(
         async () => {
@@ -629,16 +652,16 @@ export default function Base() {
                 forgotten.map(async (i) => {
                     const earlier = holder(t('earlier'), i, true);
                     const held = await getBalance(network, earlier.account.address).catch(() => undefined);
-                    return held?.usdc || held?.coin ? [earlier] : [];
+                    return held?.usdc || (!token && held?.coin) ? [earlier] : [];
                 })
             );
             list.push(...found.flat());
-            return { id: `${network.id}:${current}`, list, selected: list.findIndex((h) => h.index === index) };
+            return { id, list, selected: list.findIndex((h) => h.index === index) };
         },
         undefined,
         [seed, network, current, credentials]
     );
-    if (network && seed && holders?.id === `${network.id}:${current}`)
+    if (network && seed && holders?.id === id)
         return (
             <Account
                 key={holders.id}
@@ -646,17 +669,17 @@ export default function Base() {
                 holders={holders.list}
                 selected={holders.selected}
                 addressOn={(other, index) => deriveAccount(other, seed, index).address}
-                targets={networks.filter((other) => canMove(network, other))}
-                shops={[...networks.filter((other) => other !== network), network].filter((other) =>
-                    canBuy(network, other)
+                targets={token ? [] : networks.filter((other) => canMove(network, other))}
+                shops={[...networks.filter((other) => other !== network), network].filter(
+                    (other) => !token && canBuy(network, other)
                 )}
-                buyable={networks.some((other) => other !== network && canBuy(other, network))}
+                buyable={!token && networks.some((other) => other !== network && canBuy(other, network))}
             />
         );
     return (
         <Page className="base-x">
-            <Page.Top heading="USDC" />
-            <Page.Main>{!network && <Text.Capture>{t('unavailable')}</Text.Capture>}</Page.Main>
+            <Page.Top heading={network ? unitOf(network).symbol : !token && 'USDC'} />
+            <Page.Main>{!network && !loading && <Text.Capture>{t('unavailable')}</Text.Capture>}</Page.Main>
         </Page>
     );
 }

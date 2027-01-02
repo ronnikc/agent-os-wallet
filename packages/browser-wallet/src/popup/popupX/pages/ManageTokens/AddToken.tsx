@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import Page from '@popup/popupX/shared/Page';
@@ -6,7 +6,7 @@ import Text from '@popup/popupX/shared/Text';
 import FormSearch from '@popup/popupX/shared/Form/Search';
 import { useForm } from '@popup/popupX/shared/Form';
 import { useAtom, useAtomValue } from 'jotai';
-import { grpcClientAtom } from '@popup/store/settings';
+import { grpcClientAtom, networkConfigurationAtom } from '@popup/store/settings';
 import {
     ChoiceStatus,
     confirmCIS2Contract,
@@ -30,6 +30,8 @@ import { useGenericToast } from '@popup/popupX/shared/utils/hooks';
 import { SearchTokenDetails } from '@popup/popupX/pages/ManageTokens';
 import { getPltToken } from '@popup/shared/utils/wallet-proxy';
 import { useSelectedAccountInfo } from '@popup/shared/AccountInfoListenerContext/AccountInfoListenerContext';
+import { usdcNetworks } from '@shared/usdc';
+import AddChainToken from './AddChainToken';
 import useTokenSearch from './useTokenSearch';
 import useTokenWrite from './useTokenWrite';
 
@@ -76,7 +78,7 @@ type FormValues = {
 };
 
 // ToDo need full rework PLT not compatible with CIS2 in app, metadataLink important
-function AddToken({ account }: { account: string }) {
+function AddToken({ account, children }: { account: string; children: ReactNode }) {
     const { t } = useTranslation('x', { keyPrefix: 'mangeTokens' });
     const nav = useNavigate();
     const toast = useGenericToast();
@@ -189,6 +191,7 @@ function AddToken({ account }: { account: string }) {
         <Page className="add-token-x">
             <Page.Top heading={t('addToken')} />
             <Page.Main>
+                {children}
                 <Text.MainRegular>{t('enterContract')}</Text.MainRegular>
                 <Form
                     formMethods={form}
@@ -243,8 +246,41 @@ function AddToken({ account }: { account: string }) {
 }
 
 export default function AddTokenRoot() {
+    const { t } = useTranslation('x', { keyPrefix: 'mangeTokens' });
     const account = useAtomValue(selectedAccountAtom);
+    const { genesisHash } = useAtomValue(networkConfigurationAtom);
+    const [chosen, setChosen] = useState('');
     if (!account) return null;
 
-    return <AddToken key={account} account={account} />;
+    const networks = usdcNetworks(genesisHash);
+    const network = networks.find(({ id }) => id === chosen);
+    const choice = networks.length > 0 && (
+        <div className="add-token-x__networks">
+            <Text.MainRegular>{t('whichNetwork')}</Text.MainRegular>
+            <div className="base-x__roles" role="radiogroup">
+                {[{ id: '', name: 'Concordium' }, ...networks].map(({ id, name }) => (
+                    <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={id === (network?.id ?? '')}
+                        onClick={() => setChosen(id)}
+                    >
+                        {name}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+    if (network)
+        return (
+            <AddChainToken key={`${account} ${network.id}`} account={account} network={network}>
+                {choice}
+            </AddChainToken>
+        );
+    return (
+        <AddToken key={account} account={account}>
+            {choice}
+        </AddToken>
+    );
 }

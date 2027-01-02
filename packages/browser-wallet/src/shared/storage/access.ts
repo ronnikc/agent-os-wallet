@@ -2,6 +2,7 @@ import { stringify } from '@wallet-api/util';
 import { parse } from '@shared/utils/payload-helpers';
 import { VerifiableCredentialMetadata } from '@shared/utils/verifiable-credential-helpers';
 import { Log } from '@shared/utils/log-helpers';
+import type { AddedToken } from '@shared/usdc/tokens';
 import {
     ChromeStorageKey,
     EncryptedData,
@@ -181,6 +182,8 @@ export const storedSelectedAccount = makeStorageAccessor<string>('local', Chrome
 export const storedEncryptedSeedPhrase = makeStorageAccessor<EncryptedData>('local', ChromeStorageKey.SeedPhrase);
 /** The networks whose USDC the owner took off the overview. */
 export const storedHiddenUsdc = makeStorageAccessor<string[]>('local', ChromeStorageKey.HiddenUsdc);
+/** Tokens next to USDC on the other networks. */
+export const storedAddedTokens = makeStorageAccessor<AddedToken[]>('local', ChromeStorageKey.AddedTokens);
 export const storedTheme = makeStorageAccessor<Theme>('local', ChromeStorageKey.Theme);
 export const storedUiStyle = makeStorageAccessor<UiStyle>('local', ChromeStorageKey.UiStyle);
 export const storedIdentityProviders = makeIndexedStorageAccessor<IdentityProvider>(

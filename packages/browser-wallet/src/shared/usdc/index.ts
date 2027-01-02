@@ -15,8 +15,9 @@ import {
     SentTransfer,
     SolanaNetwork,
 } from './network';
-import type { UsdcAsset, UsdcNetwork } from './network';
+import type { Token, UsdcAsset, UsdcNetwork } from './network';
 import * as onSolana from './solana';
+import { checkRules } from './tokens';
 import { findHistory, loadHistory, Movement } from './history';
 import { isUnderway } from './bridge';
 import { exclusive, loadMoves, loadSent, saveSent } from './store';
@@ -26,7 +27,9 @@ export * from './networks';
 export * from './bridge';
 export * from './claim';
 export { canBuy, intentsLink, LARGEST_PURCHASE } from './intents';
-export { USDC_DECIMALS } from './network';
+export { addedTo, isAdded, isKnown, knownTokens, readToken, withToken } from './tokens';
+export type { AddedToken } from './tokens';
+export { unitOf, USDC_DECIMALS } from './network';
 export type {
     Movement,
     Account,
@@ -36,6 +39,7 @@ export type {
     PreparedTransfer,
     SentTransfer,
     SolanaNetwork,
+    Token,
     UsdcAsset,
     UsdcNetwork,
 };
@@ -65,8 +69,9 @@ export function getBalance(network: UsdcNetwork, address: string): Promise<Balan
     if (network.kind === 'near') return near.getBalance(network, address);
     return network.kind === 'solana' ? onSolana.getBalance(network, address) : evm.getBalance(network, address);
 }
-/** Everything that has to hold before the owner can confirm a transfer of USDC. */
-export function prepareTransfer(network: UsdcNetwork, from: string, to: string, amount: bigint) {
+/** Everything that has to hold before the owner can confirm a transfer of USDC, or of the token in its place. */
+export async function prepareTransfer(network: UsdcNetwork, from: string, to: string, amount: bigint) {
+    await checkRules(network);
     if (network.kind === 'near') return near.prepareTransfer(network, from, to, amount);
     return network.kind === 'solana'
         ? onSolana.prepareTransfer(network, from, to, amount)
@@ -81,8 +86,10 @@ function follow(network: UsdcNetwork, sent: SentTransfer) {
     return network.kind === 'solana' ? onSolana.follow(network, sent) : evm.follow(network, sent);
 }
 
+const isHere = (network: UsdcNetwork, from: string) => (t: SentTransfer) =>
+    t.network === network.id && t.from === from && t.token?.contract === network.token?.contract;
 export const loadTransfers = async (network: UsdcNetwork, from: string) =>
-    (await loadSent()).filter((t) => t.network === network.id && t.from === from);
+    (await loadSent()).filter(isHere(network, from));
 
 /** Sign and send what the owner confirmed. It is recorded first, so a lost answer never leads to a second payment. */
 export const sendTransfer = (network: UsdcNetwork, account: Account, prepared: PreparedTransfer) =>
@@ -95,6 +102,7 @@ export const sendTransfer = (network: UsdcNetwork, account: Account, prepared: P
         const sent: SentTransfer = {
             ...(await prepared.sign(account)),
             network: network.id,
+            ...(network.token ? { token: network.token } : {}),
             from: account.address,
             to: prepared.to,
             amount: prepared.amount.toString(),
@@ -117,5 +125,5 @@ export const followTransfers = (network: UsdcNetwork, from: string) =>
             })
         );
         await saveSent(next);
-        return next.filter((t) => t.network === network.id && t.from === from);
+        return next.filter(isHere(network, from));
     });

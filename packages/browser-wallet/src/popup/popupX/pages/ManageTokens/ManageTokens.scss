@@ -27,6 +27,44 @@
         }
     }
 
+    &__networks {
+        display: flex;
+        flex-direction: column;
+        gap: rem(8px);
+        margin-bottom: rem(20px);
+
+        .base-x__roles button {
+            padding: rem(8px) rem(6px);
+            font-size: rem(12px);
+        }
+    }
+
+    &.chain-token {
+        .page__main {
+            display: flex;
+            flex-direction: column;
+            gap: rem(12px);
+            padding-bottom: rem(16px);
+        }
+
+        .token-list-x {
+            max-height: none;
+            margin-top: 0;
+        }
+
+        .chain-token__found {
+            display: flex;
+            flex-direction: column;
+            gap: rem(12px);
+            overflow-wrap: anywhere;
+
+            a {
+                color: $semantic-content-primary;
+                font-size: rem(12px);
+            }
+        }
+    }
+
     .loader-x {
         margin: rem(120px) auto 0 auto;
     }
