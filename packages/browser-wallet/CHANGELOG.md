@@ -16,6 +16,10 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 -   The overview has a scroll bar when there is more below.
 -   A wallet that stays open asks for the passcode again after 15 minutes without a click or a key. Before, this could happen after half a minute.
 
+### Fixed
+
+-   Chrome no longer lists an error for the wallet when a website does not load.
+
 ## 0.9.2
 
 ### Added
