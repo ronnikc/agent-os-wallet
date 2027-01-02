@@ -113,4 +113,4 @@ Four moves of real USDC, from Base to XDC Network and Solana and from both back 
 
 One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with real USDC on Base, arrived with more than the least that the wallet had shown.
 
-Not tested yet: moves of real USDC from NEAR, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Not tested yet: buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
