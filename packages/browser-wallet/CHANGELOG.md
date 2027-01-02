@@ -7,6 +7,11 @@ The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions 
 ### Added
 
 -   Move real USDC between NEAR and Base or Solana, at most 20 USDC at once for now. Circle does not deliver to or from NEAR, so NEAR Intents does it. It holds the USDC while it is on its way, and sends it back if it cannot deliver it. The wallet pays only to an address that NEAR Intents signed for exactly this amount and your own accounts.
+-   **Fee coins** buys a little ETH, SOL or NEAR for network fees, with 1 to 5 USDC that you have on Base, Solana or NEAR. So an account without any coin can start to pay. It works through NEAR Intents as well. Before you confirm, the wallet shows the least that arrives, what it is worth, and every fee. Only you can do it, never an agent.
+
+### Changed
+
+-   **Receive** says that the coin for network fees can be sent to the address as well.
 
 ## 0.9.1
 

@@ -10,7 +10,8 @@ const t = {
     receive: 'Receive',
     send: 'Send',
     close: 'Back to the overview',
-    onlyBase: 'Send only USDC on {{network}} to this address. Anything else can be lost.',
+    onlyBase:
+        'Send only USDC, or {{coin}} for network fees, on {{network}} to this address. Anything else can be lost.',
     copy: 'Copy address',
     to: 'To address',
     toAgent: 'Use the account of {{name}}',
@@ -54,6 +55,23 @@ const t = {
         'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. Then there is no fee for this wallet.',
     moveBackFee:
         'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. The fee of this wallet is paid together with the move and does not come back.',
+    buy: 'Fee coins',
+    buyWhere: 'Buy coins for network fees',
+    buyNote:
+        'You pay with USDC from this account. The {{coin}} goes to the account of {{name}} on {{network}}, usually within a minute. NEAR Intents exchanges it, and holds your USDC while it is on its way. The fee of this wallet is {{percent}}%.',
+    buyMost: 'You can use {{least}} to {{most}} USDC at once. One is enough for many payments.',
+    buyArrives: 'You get on {{network}}, at least',
+    buyWorth: 'Worth now',
+    buyDelivery: 'Exchange by NEAR Intents, at most',
+    buyFinal: 'This cannot be undone. You can close the wallet while it is on its way.',
+    buyConfirm: 'Buy {{coin}} for {{amount}} USDC',
+    buyStarted: 'Purchase started',
+    buying: 'Buying {{coin}}',
+    bought: 'Bought {{coin}}',
+    buyGets: 'at least {{amount}} on {{network}}',
+    buyLate: 'Your {{coin}} on {{network}} is late',
+    buyElsewhere:
+        'You can buy {{coin}} with USDC that you have on another network. Open USDC there and select Fee coins.',
     moveReturned: 'Not delivered, sent back',
     moveConfirm: 'Move {{amount}} USDC to {{network}}',
     moveStarted: 'Move started',
@@ -65,7 +83,7 @@ const t = {
     moveMost: 'You can move {{least}} to {{most}} USDC at once for now.',
     moveOn: 'To send or move it on from {{network}} later, you need a little {{coin}} there.',
     moveLate: 'This takes longer than usual. Circle can still deliver it.',
-    moveLateIntents: 'This takes longer than usual. NEAR Intents delivers it or sends it back.',
+    moveLateIntents: 'takes longer than usual',
     stuckTitle: 'USDC to {{network}} is late',
     stuckNote:
         'NEAR Intents has {{amount}} USDC of this move. It delivers it, or sends it back to the account it came from. You can follow it there, and its help can find the move with this address: {{deposit}}',

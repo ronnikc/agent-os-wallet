@@ -23,10 +23,20 @@ const assets: Record<string, string | undefined> = {
     'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near',
     'near:mainnet': 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
 };
-/** The most that can move at once, in whole USDC. */
+/** The coins for network fees. They arrive as themselves, not wrapped. */
+const coins: Record<string, string | undefined> = {
+    'eip155:8453': 'nep141:base.omft.near',
+    'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'nep141:sol.omft.near',
+    'near:mainnet': 'nep141:wrap.near',
+};
+/** The most that can move at once, in whole USDC, and the most that can buy coins. */
 export const LARGEST_BY_INTENTS = 20n;
+export const LARGEST_PURCHASE = 5n;
 export const viaIntents = (from: UsdcNetwork, to: UsdcNetwork) =>
     (from.kind === 'near') !== (to.kind === 'near') && !!assets[from.id] && !!assets[to.id];
+
+/** Whether USDC on one network can buy the coin for fees of a network, also of the same one. */
+export const canBuy = (from: UsdcNetwork, to: UsdcNetwork) => !!assets[from.id] && !!coins[to.id];
 
 export type Order = {
     source: UsdcNetwork;
@@ -37,6 +47,8 @@ export type Order = {
     amount: bigint;
     fee: bigint;
     treasury: string;
+    /** What arrives is the coin for fees, not USDC. */
+    buys?: boolean;
 };
 const ask = (path: string, body?: object) =>
     fetch(`${api}${path}`, {
@@ -50,22 +62,26 @@ const ask = (path: string, body?: object) =>
     });
 
 // Hundredths of a percent. The owner sees what arrives with the first one. The second one is stricter, so that a small
-// change of the price between the two questions does not stop the move.
+// change of the price between the two questions does not stop the move. Coins change their price faster than USDC.
 const tolerance = { shown: 50, signed: 30 };
+const coinTolerance = { shown: 200, signed: 100 };
 // If the service cannot pay out within this time, it sends the USDC back.
 const REFUND_AFTER = 60 * 60000;
 // The service watches the address for three days.
 const LEAST_WATCH = 24 * 3600000;
+/** A purchase that gives less than this part of its value is refused. */
+const LEAST_WORTH = 0.9;
 type Quote = Record<string, string | number | undefined>;
 /** An offer. The signature covers what was asked, so nobody on the way can change the address or the recipient. */
-async function askPrice({ source, target, from, to, amount }: Order, dry: boolean) {
+async function askPrice({ source, target, from, to, amount, buys }: Order, dry: boolean) {
+    const slippage = buys ? coinTolerance : tolerance;
     const request = {
         dry,
         swapType: 'EXACT_INPUT',
-        slippageTolerance: dry ? tolerance.shown : tolerance.signed,
+        slippageTolerance: dry ? slippage.shown : slippage.signed,
         originAsset: assets[source.id],
         depositType: 'ORIGIN_CHAIN',
-        destinationAsset: assets[target.id],
+        destinationAsset: (buys ? coins : assets)[target.id],
         amount: amount.toString(),
         refundTo: from,
         refundType: 'ORIGIN_CHAIN',
@@ -96,8 +112,17 @@ async function askPrice({ source, target, from, to, amount }: Order, dry: boolea
     }
     if (!genuine) throw new NetworkError('The answer of NEAR Intents is not genuine. Nothing was sent.');
     const least = String(quote.minAmountOut);
-    if (!/^[0-9]{1,15}$/.test(least) || quote.amountIn !== request.amount || BigInt(least) > amount) throw none;
-    return { least: BigInt(least), quote };
+    if (!/^[0-9]{1,30}$/.test(least) || quote.amountIn !== request.amount) throw none;
+    if (!buys) {
+        if (BigInt(least) > amount) throw none;
+        return { least: BigInt(least), worth: BigInt(least), quote };
+    }
+    // What the least that arrives is worth, in millionths of a dollar like USDC.
+    const worth = Math.floor((Number(quote.amountOutUsd) * 1e6 * Number(least)) / Number(quote.amountOut));
+    if (!(worth > 0 && worth < Number(amount) * 1.1) || least === '0') throw none;
+    if (worth < Number(amount) * LEAST_WORTH)
+        throw new NetworkError('The price is bad at the moment. Nothing was sent. Try again later.');
+    return { least: BigInt(least), worth: BigInt(worth), quote };
 }
 const isAddressOn = ({ kind }: UsdcNetwork, address: unknown): address is string => {
     if (kind === 'near') return isKeyAccount(address);
@@ -207,9 +232,10 @@ export async function prepareIntents(order: Order, { coin }: Balance) {
     const { coinFee, sign } = await sideOf(order);
     if (coin < coinFee + (source.kind === 'solana' ? onSolana.smallestBalance : 0n))
         throw new NetworkError(`There is not enough ${source.coin} on ${source.name} for the network fee.`);
-    const { least } = await askPrice(order, true);
+    const { least, worth } = await askPrice(order, true);
     return {
         least,
+        worth,
         coinFee,
         sign: async (account: Account) => {
             const deposit = await askDeposit(order, least);

@@ -6,6 +6,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
     base,
+    canBuy,
     canMove,
     deriveAccount,
     followMoves,
@@ -60,6 +61,12 @@ const world = {
     usdc: 50_000_000n,
     coin: 10n ** 16n,
     costs: 4000n,
+    /** What one USDC buys. */
+    coins: {
+        'nep141:base.omft.near': 644n * 10n ** 12n,
+        'nep141:sol.omft.near': 17n * 10n ** 6n,
+        'nep141:wrap.near': 388n * 10n ** 21n,
+    } as Record<string, bigint>,
     asked: [] as any[],
     change: undefined as undefined | ((reply: any) => void),
     after: undefined as undefined | ((reply: any) => void),
@@ -78,7 +85,9 @@ let stored: Record<string, any> = {};
 
 function offer(request: any) {
     world.asked.push(request);
-    const out = BigInt(request.amount) - world.costs;
+    const coin = world.coins[request.destinationAsset];
+    const paid = BigInt(request.amount) - world.costs;
+    const out = coin ? (paid * coin) / 1_000_000n : paid;
     const quote: any = {
         amountIn: request.amount,
         amountInFormatted: 'x',
@@ -86,7 +95,7 @@ function offer(request: any) {
         minAmountIn: request.amount,
         amountOut: out.toString(),
         amountOutFormatted: 'y',
-        amountOutUsd: '1',
+        amountOutUsd: (Number(paid) / 1e6).toString(),
         minAmountOut: ((out * BigInt(10000 - request.slippageTolerance)) / 10000n).toString(),
     };
     if (!request.dry) {
@@ -495,4 +504,69 @@ test('without the service or the coin for the fee nothing starts', async () => {
     await expect(toNear()).rejects.toThrow('not enough ETH');
     world.usdc = 1_000_000n;
     await expect(toNear()).rejects.toThrow('not enough USDC');
+});
+
+describe('coins for network fees', () => {
+    const buy = (source: UsdcNetwork, target: UsdcNetwork, amount = 1_000_000n) => {
+        const on = { evm: onBase, solana: onSolana, near: onNear };
+        return prepareMove(source, target, on[source.kind].address, on[target.kind].address, amount, true);
+    };
+
+    test('with real USDC on Base, Solana and NEAR, for each of them, and with 1 to 5 USDC', async () => {
+        const real = [base, xdc, solana, nearMainnet];
+        const routes = real.flatMap((a) => real.filter((b) => canBuy(a, b)).map((b) => `${a.coin}>${b.coin}`));
+        expect(routes.join()).toBe('ETH>ETH,ETH>SOL,ETH>NEAR,SOL>ETH,SOL>SOL,SOL>NEAR,NEAR>ETH,NEAR>SOL,NEAR>NEAR');
+        expect(canBuy(baseSepolia, nearTestnet) || canBuy(base, nearTestnet) || canBuy(baseSepolia, base)).toBe(false);
+        await expect(buy(base, xdc)).rejects.toThrow('another network');
+        await expect(buy(base, nearMainnet, 5_000_001n)).rejects.toThrow('use at most 5 USDC');
+        await expect(buy(base, nearMainnet, 999_999n)).rejects.toThrow('smallest amount');
+        expect(world.asked).toHaveLength(0);
+    });
+
+    // The value is rounded down.
+    test('the owner sees the coin and its value, and it goes to the own account', async () => {
+        const prepared = await buy(base, nearMainnet);
+        const out = (991_000n * 388n * 10n ** 21n) / 1_000_000n;
+        expect(prepared).toMatchObject({ buys: true, fee: 5000n, least: (out * 98n) / 100n, worth: 971_179n });
+        expect(prepared.fee + prepared.delivery + (prepared.worth as bigint)).toBe(1_000_000n);
+        await sendMove(onBase, prepared);
+        expect(world.asked.map((r) => [r.dry, r.destinationAsset, r.recipient, r.slippageTolerance])).toEqual([
+            [true, 'nep141:wrap.near', onNear.address, 200],
+            [false, 'nep141:wrap.near', onNear.address, 100],
+        ]);
+        const sent = await only(base, onBase.address);
+        expect(sent).toMatchObject({ buys: true, least: prepared.least.toString(), target: nearMainnet.id });
+        expect(await only(nearMainnet, onNear.address)).toEqual(sent);
+        const hash = 'D'.repeat(44);
+        world.receipts[sent.hash] = 1;
+        world.nearResults[hash] = { final_execution_status: 'FINAL', status: { SuccessValue: '' } };
+        world.state = { status: 'SUCCESS', swapDetails: { destinationChainTxHashes: [{ hash }] } };
+        await followMoves();
+        expect(await only(base, onBase.address)).toMatchObject({ status: 'arrived', arrival: hash });
+        expect(world.sent).toContain(sent.later?.raw);
+    });
+
+    test('also for the same network, as one line', async () => {
+        await sendMove(onSolana, await buy(solana, solana));
+        const move = await only(solana, onSolana.address);
+        expect(move).toMatchObject({ buys: true, source: solana.id, target: solana.id, to: onSolana.address });
+        expect(world.asked[1]).toMatchObject({ recipient: onSolana.address, refundTo: onSolana.address });
+    });
+
+    test('a bad price is refused, before and after the owner looked', async () => {
+        world.change = (r) => Object.assign(r.quote, { amountOutUsd: '0.9' });
+        await expect(buy(base, solana)).rejects.toThrow('price is bad');
+        world.change = (r) => Object.assign(r.quote, { amountOutUsd: '3' });
+        await expect(buy(base, solana)).rejects.toThrow('no price');
+        world.change = (r) => Object.assign(r.quote, { amountOutUsd: 'x' });
+        await expect(buy(base, solana)).rejects.toThrow('no price');
+        world.change = undefined;
+        const prepared = await buy(base, solana);
+        world.coins = { ...world.coins, 'nep141:sol.omft.near': 167n * 10n ** 5n };
+        await expect(sendMove(onBase, prepared)).rejects.toThrow('went up');
+        expect(world.sent).toHaveLength(0);
+        world.coins = { ...world.coins, 'nep141:sol.omft.near': 17n * 10n ** 6n };
+        await sendMove(onBase, prepared);
+        expect(world.sent).toHaveLength(1);
+    });
 });

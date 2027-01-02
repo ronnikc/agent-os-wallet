@@ -9,7 +9,15 @@ import {
     tokenAccountOf,
 } from '@shared/solana/wire';
 import * as evm from './evm';
-import { LARGEST_BY_INTENTS, prepareIntents, readState, tellService, viaIntents } from './intents';
+import {
+    canBuy,
+    LARGEST_BY_INTENTS,
+    LARGEST_PURCHASE,
+    prepareIntents,
+    readState,
+    tellService,
+    viaIntents,
+} from './intents';
 import { treasuryOnNear } from './intentsConfig';
 import * as near from './near';
 import {
@@ -178,8 +186,10 @@ export type PreparedMove = {
     /** The part for this wallet, and the most for who delivers it. */
     fee: bigint;
     delivery: bigint;
-    /** What arrives at least. */
+    /** What arrives at least. If it `buys`, that is the coin for fees of the other network, and `worth` is its value. */
     least: bigint;
+    buys?: boolean;
+    worth?: bigint;
     /** The most that the first network can take, in its coin. */
     coinFee: bigint;
     sign: (account: Account) => Promise<Signed & { later?: Part; deposit?: string }>;
@@ -193,6 +203,8 @@ export type Move = Signed & {
     fee: string;
     delivery: string;
     least: string;
+    /** USDC that bought the coin for fees of `target`. `least` counts in that coin. */
+    buys?: boolean;
     time: number;
     /** `delivering`: it left the first network for good. `returned`: NEAR Intents could not deliver it, and sent it back. */
     status: 'sent' | 'delivering' | 'arrived' | 'returned' | 'failed' | 'replaced';
@@ -316,25 +328,30 @@ export async function prepareMove(
     target: UsdcNetwork,
     from: string,
     to: string,
-    amount: bigint
+    amount: bigint,
+    buys = false
 ): Promise<PreparedMove> {
-    if (!canMove(source, target)) throw new NetworkError('Choose another network.');
+    if (buys ? !canBuy(source, target) : !canMove(source, target)) throw new NetworkError('Choose another network.');
     if (!isAddressOn(target, to)) throw new NetworkError('This is not a valid address.');
     if (amount < SMALLEST_MOVE) throw new NetworkError('The smallest amount is 1 USDC.');
-    const largest = largestMove(source, target);
+    const largest = buys ? LARGEST_PURCHASE : largestMove(source, target);
     if (largest !== undefined && amount > largest * unit)
-        throw new NetworkError(`For now you can move at most ${largest} USDC at once.`);
+        throw new NetworkError(`For now you can ${buys ? 'use' : 'move'} at most ${largest} USDC at once.`);
     const held = await readBalance(source, from);
     if (held.usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
     if (held.coin === 0n)
-        throw new NetworkError(`Moving needs a little ${source.coin} on ${source.name} for the network fee.`);
+        throw new NetworkError(
+            `${buys ? 'This' : 'Moving'} needs a little ${source.coin} on ${source.name} for the network fee.`
+        );
     const fee = feeOf(amount);
     const burn = amount - fee;
-    if (viaIntents(source, target)) {
+    if (buys || viaIntents(source, target)) {
         const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;
-        const order = { source, target, from, to, amount: burn, fee, treasury };
-        const { least, coinFee, sign } = await prepareIntents(order, held);
-        return { source, target, from, to, amount, byIntents: true, fee, delivery: burn - least, least, coinFee, sign };
+        const order = { source, target, from, to, amount: burn, fee, treasury, buys };
+        const { least, worth, coinFee, sign } = await prepareIntents(order, held);
+        const delivery = burn > worth ? burn - worth : 0n;
+        const parts = { amount, fee, delivery, least, coinFee, ...(buys ? { buys, worth } : {}) };
+        return { source, target, from, to, byIntents: true, ...parts, sign };
     }
     if (source.kind === 'near' || target.kind === 'near') throw new NetworkError('Choose another network.');
     const [here, there] = [serviceOf(source), serviceOf(target)];
@@ -405,6 +422,7 @@ export const sendMove = (account: Account, prepared: PreparedMove) =>
             fee: prepared.fee.toString(),
             delivery: prepared.delivery.toString(),
             least: prepared.least.toString(),
+            ...(prepared.buys ? { buys: true } : {}),
             time: Date.now(),
             status: 'sent',
         };

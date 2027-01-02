@@ -1,6 +1,6 @@
 import { TFunction } from 'react-i18next';
 import { formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
-import { Move, Movement, SentTransfer, USDC_DECIMALS, UsdcNetwork, usdcNetworkOf } from '@shared/usdc';
+import { coinShort, Move, Movement, SentTransfer, USDC_DECIMALS, UsdcNetwork, usdcNetworkOf } from '@shared/usdc';
 
 /** After this a move takes longer than usual. */
 const LATE = 30 * 60000;
@@ -39,6 +39,8 @@ export function paymentsOf(
     const moveLine = (m: Move): Payment => {
         const out = m.source === network.id && m.from === address;
         const other = { network: networkName(out ? m.target : m.source) };
+        const coinOf = usdcNetworkOf(m.target) ?? network;
+        const { coin } = coinOf;
         const title = {
             sent: t('moveStarted'),
             delivering: out ? t('movingTo', other) : t('movingFrom', other),
@@ -47,14 +49,17 @@ export function paymentsOf(
             failed: t('status.failed'),
             replaced: t('status.replaced'),
         }[m.status];
+        const bought = { sent: t('buyStarted'), delivering: t('buying', { coin }), arrived: t('bought', { coin }) };
+        const gets = m.buys ? `${coinShort(coinOf, BigInt(m.least))} ${coin}` : `${usdc(m.least)} USDC`;
+        const where = m.buys && out ? t('buyGets', { amount: gets, network: coinOf.name }) : t('ownAccount');
         return {
             key: m.hash,
             network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
             hash: m.arrival && !out ? m.arrival : m.hash,
             time: m.time,
-            title,
-            other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : t('ownAccount'),
-            amount: out ? `−${usdc(m.amount)} USDC` : `+${usdc(m.least)} USDC`,
+            title: m.buys && m.status in bought ? bought[m.status as keyof typeof bought] : title,
+            other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : where,
+            amount: out ? `−${usdc(m.amount)} USDC` : `+${gets}`,
             out,
             isMove: true,
         };

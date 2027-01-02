@@ -25,7 +25,7 @@ export { findHistory, loadHistory };
 export * from './networks';
 export * from './bridge';
 export * from './claim';
-export { intentsLink } from './intents';
+export { canBuy, intentsLink, LARGEST_PURCHASE } from './intents';
 export { USDC_DECIMALS } from './network';
 export type {
     Movement,
