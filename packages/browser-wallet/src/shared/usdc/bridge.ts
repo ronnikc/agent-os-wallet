@@ -10,6 +10,7 @@ import {
 } from '@shared/solana/wire';
 import * as evm from './evm';
 import {
+    Answer,
     canBuy,
     LARGEST_BY_INTENTS,
     LARGEST_PURCHASE,
@@ -192,7 +193,7 @@ export type PreparedMove = {
     worth?: bigint;
     /** The most that the first network can take, in its coin. */
     coinFee: bigint;
-    sign: (account: Account) => Promise<Signed & { later?: Part; deposit?: string }>;
+    sign: (account: Account) => Promise<Signed & { later?: Part; deposit?: string; cancel?: string; proof?: string }>;
 };
 export type Move = Signed & {
     source: string;
@@ -210,6 +211,14 @@ export type Move = Signed & {
     status: 'sent' | 'delivering' | 'arrived' | 'returned' | 'failed' | 'replaced';
     /** The address of NEAR Intents for this move. Circle does the moves without one. */
     deposit?: string;
+    /** What NEAR Intents signed for this move, for its help. */
+    proof?: string;
+    /** Frees the number of a payment to NEAR Intents that did not get through in time. */
+    cancel?: string;
+    /** NEAR Intents says that something went wrong. */
+    trouble?: boolean;
+    /** When NEAR Intents was asked last. */
+    asked?: number;
     /** The fee, if it needs a transaction of its own. */
     later?: Part;
     /** The owner delivers it, because Circle did not. */
@@ -469,9 +478,13 @@ async function confirmArrival(target: UsdcNetwork, to: string, arrival: unknown)
     return receipt && evm.number(receipt.status) === 1n ? arrival : undefined;
 }
 /** What became of a move that left the first network. */
-async function findEnd(source: UsdcNetwork, target: UsdcNetwork, move: Move): Promise<Partial<Move> | undefined> {
+async function findEnd(
+    source: UsdcNetwork,
+    target: UsdcNetwork,
+    move: Move,
+    state?: Answer
+): Promise<Partial<Move> | undefined> {
     if (move.deposit) {
-        const state = await readState(target, move.deposit);
         // Nothing was delivered, so there is no fee.
         if (state?.returned) return { status: 'returned', later: undefined };
         const hashes = state?.arrived ? state.hashes.slice(0, 3) : [];
@@ -479,7 +492,7 @@ async function findEnd(source: UsdcNetwork, target: UsdcNetwork, move: Move): Pr
             hashes.map((hash) => confirmArrival(target, move.to, hash).catch(() => undefined))
         );
         const arrival = seen.find(Boolean);
-        return arrival ? { status: 'arrived', arrival } : undefined;
+        return arrival ? { status: 'arrived', arrival } : { trouble: !!state?.failed };
     }
     const found = await readMessage(source, move.hash);
     const arrival = await confirmArrival(target, move.to, found?.destinationMintTxHash ?? found?.forwardTxHash);
@@ -487,37 +500,46 @@ async function findEnd(source: UsdcNetwork, target: UsdcNetwork, move: Move): Pr
 }
 // The next number of the account belongs to the fee. After this time it is free again, and the fee is not taken.
 const FEE_WAITS = 30 * 60000;
+// The address of NEAR Intents works for three days. A payment to it that is not in a block by then is never sent again.
+const DEPOSIT_WAITS = 60 * 60000;
+const DAY = 24 * 3600000;
+/** Whether to ask NEAR Intents now. After a day it is enough to ask every hour. */
+const isDue = (m: Move) =>
+    !!m.deposit && m.status === 'delivering' && (Date.now() - m.time < DAY || Date.now() - (m.asked ?? 0) > 60 * 60000);
 const followPart = (network: UsdcNetwork, from: string, part: Signed): Promise<SentTransfer['status']> => {
     const sent = { ...part, from } as SentTransfer;
     if (network.kind === 'solana') return onSolana.follow(network, sent);
     return network.kind === 'near' ? near.follow(network, sent) : evm.follow(network, sent);
 };
-async function step(move: Move): Promise<Move> {
+async function step(move: Move, state?: Answer): Promise<Move> {
     const [source, target] = [usdcNetworkOf(move.source), usdcNetworkOf(move.target)];
     if (!source || !target) return move;
     if (move.status === 'sent') {
         // Both transactions are sent again, because the second one waits for the first.
         if (move.first && source.kind === 'evm') await evm.broadcast(source, move.first).catch(() => undefined);
-        const status = await followPart(source, move.from, move);
+        const expired = !!move.deposit && source.kind === 'evm' && Date.now() - move.time > DEPOSIT_WAITS;
+        // The hash stays the one of the payment, so this still sees it if it got through after all.
+        const status = await followPart(source, move.from, expired ? { ...move, raw: move.cancel ?? '' } : move);
         if (status === 'sent') return move;
         if (status === 'done') {
-            if (move.deposit) await tellService(move.deposit, move.hash);
-            return step({ ...move, status: 'delivering' });
+            const next: Move = { ...move, status: 'delivering' };
+            return move.deposit ? next : step(next);
         }
         // Nothing left the account, so there is no fee.
         return { ...move, status, later: undefined };
     }
     let next = move;
     if (move.deposit && move.status === 'delivering') {
-        next = { ...next, ...(await findEnd(source, target, move).catch(() => undefined)) };
-        if (next.status === 'delivering') {
-            if (Date.now() - move.time > FEE_WAITS) next = { ...next, later: undefined };
-            return next;
-        }
+        const asked = state ? { asked: Date.now() } : undefined;
+        next = { ...next, ...asked, ...(await findEnd(source, target, move, state).catch(() => undefined)) };
+        // Also if it arrived meanwhile: the fee was signed for the prices of that time, and could block the account.
+        if (Date.now() - move.time > FEE_WAITS) next = { ...next, later: undefined };
+        if (next.status === 'delivering') return next;
     }
     if (next.later?.status === 'sent') {
         const status = await followPart(source, move.from, next.later).catch(() => 'sent' as const);
-        next = { ...next, later: { ...next.later, status } };
+        const gaveUp = status === 'sent' && !!move.deposit && Date.now() - move.time > 2 * FEE_WAITS;
+        next = { ...next, later: gaveUp ? undefined : { ...next.later, status } };
     }
     if (move.claim?.status === 'sent') {
         const status = await followPart(target, move.to, move.claim).catch(() => 'sent' as const);
@@ -532,14 +554,30 @@ async function step(move: Move): Promise<Move> {
 const isOpen = (m: Move) =>
     m.status === 'sent' || m.status === 'delivering' || m.later?.status === 'sent' || m.claim?.status === 'sent';
 /** Ask the networks about moves that are not finished. Needs no key, so it also runs while the wallet is locked. */
-export const followMoves = () =>
-    exclusive(async () => {
+export async function followMoves(): Promise<boolean> {
+    const before = await loadMoves();
+    if (!before.some(isOpen)) return false;
+    // Payments of agents wait for the same lock, so NEAR Intents is asked before it, however long it takes.
+    const answers = new Map<string, Answer>();
+    await Promise.all(
+        before.filter(isDue).map(async (m) => {
+            const target = usdcNetworkOf(m.target);
+            if (target) answers.set(m.hash, await readState(target, m.deposit as string).catch(() => undefined));
+        })
+    );
+    const { open, left } = await exclusive(async () => {
         const all = await loadMoves();
-        if (!all.some(isOpen)) return false;
-        const next = await Promise.all(all.map((m) => (isOpen(m) ? step(m).catch(() => m) : m)));
+        const next = await Promise.all(all.map((m) => (isOpen(m) ? step(m, answers.get(m.hash)).catch(() => m) : m)));
         await saveMoves(next);
-        return next.some(isOpen);
+        return {
+            open: next.some(isOpen),
+            left: next.filter((m, i) => m.deposit && m.status === 'delivering' && all[i].status === 'sent'),
+        };
     });
+    if (!left.length) return open;
+    await Promise.all(left.map((m) => tellService(m.deposit as string, m.hash)));
+    return followMoves();
+}
 /** The moves that left or reach an account. */
 export const movesOf = async (network: UsdcNetwork, address: string) =>
     (await loadMoves()).filter(

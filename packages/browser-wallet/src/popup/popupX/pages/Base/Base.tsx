@@ -179,7 +179,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
         (m) => isLate(m) && !m.deposit && m.target === network.id && m.to === account.address && canClaim(network)
     );
     /** The same for NEAR Intents. Only its own help can do something then. */
-    const stuck = moves.filter((m) => isLate(m) && !!m.deposit);
+    const stuck = moves.filter((m) => !!m.deposit && m.status === 'delivering' && (isLate(m) || m.trouble));
     const payments = paymentsOf(
         t,
         network,
@@ -330,7 +330,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                                     })}
                                 </Text.Main>
                                 <Text.Capture>
-                                    {t('stuckNote', {
+                                    {t(m.trouble ? 'stuckTrouble' : 'stuckNote', {
                                         amount: usdc(BigInt(m.amount) - BigInt(m.fee)),
                                         deposit: m.deposit,
                                     })}

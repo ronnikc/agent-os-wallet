@@ -10,6 +10,13 @@ export const networkName = (id: string) => usdcNetworkOf(id)?.name ?? id;
 const short = (address: string) =>
     address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
 
+/** What left the account. On Base the fee for a move through NEAR Intents follows after the arrival, or not at all. */
+const leftWith = (m: Move) => {
+    const follows = usdcNetworkOf(m.source)?.kind === 'evm' && ['arrived', 'delivering', 'returned'].includes(m.status);
+    const unpaid = !m.later || m.later.status === 'failed' || m.later.status === 'replaced';
+    return m.deposit && follows && unpaid ? BigInt(m.amount) - BigInt(m.fee) : m.amount;
+};
+
 /** One line in a list of payments. */
 export type Payment = {
     key: string;
@@ -59,7 +66,7 @@ export function paymentsOf(
             time: m.time,
             title: m.buys && m.status in bought ? bought[m.status as keyof typeof bought] : title,
             other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : where,
-            amount: out ? `−${usdc(m.amount)} USDC` : `+${gets}`,
+            amount: out ? `−${usdc(leftWith(m))} USDC` : `+${gets}`,
             out,
             isMove: true,
         };

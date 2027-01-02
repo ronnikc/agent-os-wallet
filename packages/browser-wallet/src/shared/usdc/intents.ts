@@ -52,7 +52,7 @@ export type Order = {
     /** What arrives is the coin for fees, not USDC. */
     buys?: boolean;
 };
-const ask = (path: string, body?: object) =>
+const ask = (path: string, body?: object, patience = 20000) =>
     fetch(`${api}${path}`, {
         ...(body
             ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
@@ -60,13 +60,19 @@ const ask = (path: string, body?: object) =>
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         cache: 'no-store',
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(patience),
     });
 
 // Hundredths of a percent. The owner sees what arrives with the first one. The second one is stricter, so that a small
 // change of the price between the two questions does not stop the move. Coins change their price faster than USDC.
 const tolerance = { shown: 50, signed: 30 };
 const coinTolerance = { shown: 200, signed: 100 };
+// Everything else in an answer is ignored, and then the signature does not fit. Otherwise somebody could take a genuine
+// offer for their own address and write that address into the answer, so that it looks like the one that was asked for.
+const termsOfOffer = ['amountIn', 'amountInFormatted', 'amountInUsd', 'minAmountIn', 'amountOut'].concat(
+    ['amountOutFormatted', 'amountOutUsd', 'minAmountOut', 'timeEstimate', 'refundFee', 'withdrawFee'],
+    ['depositAddress', 'depositMemo', 'deadline', 'timeWhenInactive']
+);
 // If the service cannot pay out within this time, it sends the USDC back.
 const REFUND_AFTER = 60 * 60000;
 // The service watches the address for three days.
@@ -94,9 +100,11 @@ async function askPrice({ source, target, from, to, amount, buys }: Order, dry: 
     const reply = await ask('/quote', request)
         .then((r) => (r.ok ? r.json() : undefined))
         .catch(() => undefined);
-    const { quote, signature, timestamp } = (reply ?? {}) as { quote?: Quote; signature?: string; timestamp?: string };
+    const { quote: terms, signature, timestamp } = (reply ?? {}) as Record<string, unknown>;
     const none = new NetworkError('NEAR Intents gave no price for this. Try again in a moment.');
-    if (!quote || typeof signature !== 'string') throw none;
+    if (!terms || typeof terms !== 'object' || typeof signature !== 'string' || typeof timestamp !== 'string')
+        throw none;
+    const quote = Object.fromEntries(Object.entries(terms).filter(([name]) => termsOfOffer.includes(name))) as Quote;
     // An offer without an address is signed without the details that come with one.
     const signedLater = ['timeEstimate', 'refundFee', 'withdrawFee', 'deadline', 'timeWhenInactive'];
     const offer = Object.entries(quote).filter(([name, value]) => value && !(dry && signedLater.includes(name)));
@@ -115,16 +123,18 @@ async function askPrice({ source, target, from, to, amount, buys }: Order, dry: 
     if (!genuine) throw new NetworkError('The answer of NEAR Intents is not genuine. Nothing was sent.');
     const least = String(quote.minAmountOut);
     if (!/^[0-9]{1,30}$/.test(least) || quote.amountIn !== request.amount) throw none;
+    // The help of the service asks for this if something goes wrong.
+    const proof = JSON.stringify({ request, quote, signature, timestamp });
     if (!buys) {
         if (BigInt(least) > amount) throw none;
-        return { least: BigInt(least), worth: BigInt(least), quote };
+        return { least: BigInt(least), worth: BigInt(least), quote, proof };
     }
     // What the least that arrives is worth, in millionths of a dollar like USDC.
     const worth = Math.floor((Number(quote.amountOutUsd) * 1e6 * Number(least)) / Number(quote.amountOut));
     if (!(worth > 0 && worth < Number(amount) * 1.1) || least === '0') throw none;
     if (worth < Number(amount) * LEAST_WORTH)
         throw new NetworkError('The price is bad at the moment. Nothing was sent. Try again later.');
-    return { least: BigInt(least), worth: BigInt(worth), quote };
+    return { least: BigInt(least), worth: BigInt(worth), quote, proof };
 }
 const isAddressOn = ({ kind }: UsdcNetwork, address: unknown): address is string => {
     if (kind === 'near') return isKeyAccount(address);
@@ -148,13 +158,13 @@ async function askDeposit(order: Order, least: bigint) {
         !(Date.parse(String(deadline)) > Date.now() + LEAST_WATCH)
     )
         throw new NetworkError('NEAR Intents gave an answer that this wallet cannot use. Nothing was sent.');
-    return depositAddress;
+    return { deposit: depositAddress, proof: offer.proof };
 }
 
 type Later = Signed & { status: SentTransfer['status'] };
 type Side = {
     coinFee: bigint;
-    sign: (account: Account, deposit: string) => Promise<Signed & { later?: Later }>;
+    sign: (account: Account, deposit: string) => Promise<Signed & { later?: Later; cancel?: string }>;
 };
 const gasForTransfer = 90000n;
 const limits = { units: 100000, microLamportsPerUnit: 50000n };
@@ -221,6 +231,21 @@ async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<S
             });
             return {
                 ...pay(costs.nonce, deposit, amount),
+                // Unlike the other networks, Base accepts a payment whenever it is sent, and the address does not work for
+                // ever. Later this takes the place of a payment that did not get through.
+                cancel: signTransaction(
+                    {
+                        chainId: source.chainId,
+                        nonce: costs.nonce,
+                        maxFeePerGas: costs.maxFeePerGas * 3n,
+                        maxPriorityFeePerGas: costs.tip * 3n,
+                        gas: 21000n,
+                        to: from,
+                        value: 0n,
+                        data: '0x',
+                    },
+                    privateKey
+                ).raw,
                 // The fee is only sent after the USDC arrived.
                 later: { ...pay(costs.nonce + 1, treasury, fee), status: 'sent' as const },
             };
@@ -240,8 +265,8 @@ export async function prepareIntents(order: Order, { coin }: Balance) {
         worth,
         coinFee,
         sign: async (account: Account) => {
-            const deposit = await askDeposit(order, least);
-            return { ...(await sign(account, deposit)), deposit };
+            const { deposit, proof } = await askDeposit(order, least);
+            return { ...(await sign(account, deposit)), deposit, proof };
         },
     };
 }
@@ -252,11 +277,12 @@ type State = {
 };
 /** Tell the service where to look, which makes it faster. It also finds the payment without this. */
 export const tellService = (deposit: string, hash: string) =>
-    ask('/deposit/submit', { depositAddress: deposit, txHash: hash }).then(
+    ask('/deposit/submit', { depositAddress: deposit, txHash: hash }, 5000).then(
         () => undefined,
         () => undefined
     );
 /** What the service says about a move, and the transactions that could have delivered it. */
+export type Answer = Awaited<ReturnType<typeof readState>>;
 export async function readState(target: UsdcNetwork, deposit: string) {
     const response = await ask(`/status?depositAddress=${encodeURIComponent(deposit)}`);
     if (!response.ok) return undefined;
@@ -265,7 +291,7 @@ export async function readState(target: UsdcNetwork, deposit: string) {
         ...(details?.destinationChainTxHashes ?? []).map((t) => t?.hash),
         ...(target.kind === 'near' ? [...(details?.nearTxHashes ?? [])].reverse() : []),
     ].filter((hash): hash is string => typeof hash === 'string' && /^[0-9a-zA-Z]{40,100}$/.test(hash));
-    return { arrived: status === 'SUCCESS', returned: status === 'REFUNDED', hashes };
+    return { arrived: status === 'SUCCESS', returned: status === 'REFUNDED', failed: status === 'FAILED', hashes };
 }
 /** Where the owner and the help of the service can look at a move. */
 export const intentsLink = (deposit: string) => `https://explorer.near-intents.org/transactions/${deposit}`;

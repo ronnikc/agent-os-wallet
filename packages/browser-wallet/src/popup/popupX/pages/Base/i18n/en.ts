@@ -89,6 +89,8 @@ const t = {
     stuckTitle: 'USDC to {{network}} is late',
     stuckNote:
         'NEAR Intents has {{amount}} USDC of this move. It delivers it, or sends it back to the account it came from. You can follow it there, and its help can find the move with this address: {{deposit}}',
+    stuckTrouble:
+        'NEAR Intents says that it could not finish this. It has {{amount}} USDC. Its help can find the move with this address: {{deposit}}',
     stuckLink: 'Follow it at NEAR Intents',
     lateTitle: 'USDC from {{network}} is late',
     lateNote:

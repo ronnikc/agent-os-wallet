@@ -80,6 +80,7 @@ const world = {
     registered: true,
     feeAccount: true,
     down: false,
+    nonce: 7,
 };
 let stored: Record<string, any> = {};
 
@@ -153,7 +154,7 @@ function answer(method: string, params: any): unknown {
         case 'eth_getBalance':
             return hex(world.coin);
         case 'eth_getTransactionCount':
-            return hex(7);
+            return hex(world.nonce);
         case 'eth_maxPriorityFeePerGas':
             return hex(1_000_000);
         case 'eth_getBlockByNumber':
@@ -211,6 +212,7 @@ beforeEach(() => {
         registered: true,
         feeAccount: true,
         down: false,
+        nonce: 7,
     });
     mockConfig.key = toBase58(ed25519.getPublicKey(mockOwnKey));
     mockConfig.treasury = 'e'.repeat(64);
@@ -315,6 +317,111 @@ test('a real offer of the service is genuine, and nothing in it can be changed',
     // Another recipient, or another address for a return, makes it another offer.
     await expect(answers({}, { ...order, to: 'a'.repeat(64) })).rejects.toThrow('not genuine');
     await expect(answers({}, { ...order, from: onBase.address })).rejects.toThrow('not genuine');
+});
+
+test('a genuine offer for somebody else is refused, also if the answer claims that it was asked for', async () => {
+    const thief = { recipient: 'a'.repeat(64), refundTo: `0x${'2'.repeat(40)}` };
+    const attack = async (theirs: object, claimed: object) => {
+        const prepared = await toNear();
+        const real = globalThis.fetch;
+        globalThis.fetch = (async (input: any, init: any) => {
+            if (!String(input).endsWith('/quote')) return real(input, init);
+            const reply = offer({ ...JSON.parse(init.body), ...theirs });
+            return { ok: true, json: async () => ({ ...reply, quote: { ...reply.quote, ...claimed } }) };
+        }) as any;
+        await expect(sendMove(onBase, prepared)).rejects.toThrow('not genuine');
+        globalThis.fetch = real;
+        expect(world.sent).toHaveLength(0);
+    };
+    await attack(thief, {});
+    await attack(thief, thief);
+    await attack({ refundTo: thief.refundTo }, { refundTo: thief.refundTo });
+    // Also terms that this wallet never asks for.
+    const fees = { appFees: [{ recipient: 'thief.near', fee: 20 }] };
+    await attack(fees, fees);
+    await attack({ virtualChainRecipient: thief.refundTo }, { virtualChainRecipient: thief.refundTo });
+});
+
+test('a payment from Base that did not get through is never sent after the address could be dead', async () => {
+    await sendMove(onBase, await toNear());
+    const { raw, cancel, later, hash, proof } = await only(base, onBase.address);
+    expect(JSON.parse(proof as string)).toMatchObject({ request: { recipient: onNear.address }, quote: {} });
+    const now = Date.now();
+    const at = jest.spyOn(Date, 'now');
+    at.mockReturnValue(now + 59 * 60000);
+    world.sent = [];
+    await followMoves();
+    expect(world.sent).toEqual([raw]);
+    at.mockReturnValue(now + 96 * 3600000);
+    world.sent = [];
+    expect(await followMoves()).toBe(true);
+    expect(world.sent).toEqual([cancel]);
+    // The same number, nothing for anyone, and a price that beats the first one.
+    expect(cancel).toContain(`94${onBase.address.slice(2).toLowerCase()}8080c0`);
+    world.nonce = 8;
+    expect(await followMoves()).toBe(false);
+    expect(await only(base, onBase.address)).toMatchObject({ status: 'replaced', hash });
+    expect(world.sent).not.toContain(later?.raw);
+});
+
+test('a fee that is too old is not sent, also when the arrival is seen only then', async () => {
+    await sendMove(onBase, await toNear());
+    const { hash, later } = await only(base, onBase.address);
+    world.receipts[hash] = 1;
+    const arrival = 'B'.repeat(44);
+    world.nearResults[arrival] = { final_execution_status: 'FINAL', status: { SuccessValue: '' } };
+    world.state = { status: 'SUCCESS', swapDetails: { nearTxHashes: [arrival] } };
+    const now = Date.now();
+    const at = jest.spyOn(Date, 'now').mockReturnValue(now + 48 * 3600000);
+    expect(await followMoves()).toBe(false);
+    expect((await only(base, onBase.address)).status).toBe('arrived');
+    expect(world.sent).not.toContain(later?.raw);
+
+    // One that was sent in time, but never gets into a block, does not block the account for long.
+    stored = {};
+    at.mockReturnValue(now);
+    await sendMove(onBase, await toNear());
+    expect(await followMoves()).toBe(true);
+    expect((await only(base, onBase.address)).later?.status).toBe('sent');
+    at.mockReturnValue(now + 61 * 60000);
+    expect(await followMoves()).toBe(false);
+    expect((await only(base, onBase.address)).later).toBeUndefined();
+});
+
+test('if the service fails or does not answer, other payments do not wait for it', async () => {
+    await sendMove(onBase, await toNear());
+    world.receipts[(await only(base, onBase.address)).hash] = 1;
+    world.state = { status: 'FAILED' };
+    expect(await followMoves()).toBe(true);
+    expect(await only(base, onBase.address)).toMatchObject({ status: 'delivering', trouble: true });
+
+    const real = globalThis.fetch;
+    let answerNow: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+        answerNow = resolve;
+    });
+    globalThis.fetch = (async (input: any, init: any) => {
+        if (String(input).includes('/status')) await held;
+        return real(input, init);
+    }) as any;
+    const following = followMoves();
+    await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+    });
+    expect(await navigator.locks.request('base-transfer', async () => 'free')).toBe('free');
+    answerNow();
+    await following;
+    globalThis.fetch = real;
+
+    // After a day it is asked every hour.
+    const asked = () =>
+        (globalThis.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).includes('/status')).length;
+    const at = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600000);
+    const first = asked();
+    await followMoves();
+    await followMoves();
+    expect(asked()).toBe(first + 1);
+    at.mockRestore();
 });
 
 test('from Base: the owner sees what arrives, and the fee is taken only after the arrival', async () => {
