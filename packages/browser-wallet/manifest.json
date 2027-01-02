@@ -13,7 +13,7 @@
     ],
     "host_permissions": ["<all_urls>"],
     "optional_permissions": ["nativeMessaging"],
-    "permissions": ["tabs", "activeTab", "storage", "scripting", "webRequest", "alarms"],
+    "permissions": ["tabs", "activeTab", "storage", "scripting", "webRequest", "alarms", "sidePanel"],
     "background": {
         "service_worker": "entryPoint!src/background/index.ts"
     },
@@ -28,6 +28,9 @@
     ],
     "action": {
         "default_popup": "popupHtmlFile!"
+    },
+    "side_panel": {
+        "default_path": "sidePanelHtmlFile!"
     },
     "icons": {
         "16": "resources/icons/16x16.png",

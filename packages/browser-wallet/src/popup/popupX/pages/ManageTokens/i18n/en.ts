@@ -1,5 +1,10 @@
 const t = {
     manageTokenList: 'Manage Tokens',
+    show: 'Show',
+    hide: 'Hide',
+    usdcBalance: '{{amount}} USDC',
+    usdcNote:
+        'Hiding USDC only takes it off the overview. It stays in your account, and agents can still pay with it. The plus adds a token on Concordium.',
     addToken: 'Add token',
     addSelected: 'Add selected tokens',
     updated: 'Token list updated',

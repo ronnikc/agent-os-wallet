@@ -54,6 +54,14 @@ export const testPopupOpen = () =>
 
 let popupId: number | undefined;
 
+type Contexts = (filter: { contextTypes: ['SIDE_PANEL'] }) => Promise<{ windowId: number }[]>;
+/** The side panel can be open in another window of the browser than the one that asks. */
+const focusSidePanel = async () => {
+    const { getContexts } = chrome.runtime as unknown as { getContexts?: Contexts };
+    const [panel] = (await getContexts?.({ contextTypes: ['SIDE_PANEL'] })) ?? [];
+    if (panel) await chrome.windows.update(panel.windowId, { focused: true });
+};
+
 /**
  * Try focusing an existing popup window.
  */
@@ -63,6 +71,7 @@ const focusExisting = async () => {
     } catch {
         // no popup was found. It's safe to assume the popup with id: "popupId" has been closed.
         popupId = undefined;
+        await focusSidePanel().catch(noOp);
     }
 };
 

@@ -127,12 +127,17 @@
         }
     }
 
+    &__hidden {
+        padding: rem(4px) $semantic-padding-m;
+        color: $semantic-content-accent-tertiary;
+    }
+
     &__tokens {
         overflow: auto;
 
-        &::-webkit-scrollbar {
-            display: none;
-        }
+        // Shows that there is more below.
+        scrollbar-width: thin;
+        scrollbar-color: #3b4746 transparent;
 
         &-list {
             display: flex;

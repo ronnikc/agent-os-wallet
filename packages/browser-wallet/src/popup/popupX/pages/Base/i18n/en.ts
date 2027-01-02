@@ -82,8 +82,6 @@ const t = {
     moveLeast: 'You can move {{least}} USDC or more at once.',
     moveMost: 'You can move {{least}} to {{most}} USDC at once for now.',
     moveOn: 'To send or move it on from {{network}} later, you need a little {{coin}} there.',
-    moveOneWay:
-        'This version cannot move USDC back from {{network}} yet. There you can only send it to other {{network}} addresses.',
     moveLate: 'This takes longer than usual. Circle can still deliver it.',
     moveLateIntents: 'takes longer than usual',
     stuckTitle: 'USDC to {{network}} is late',

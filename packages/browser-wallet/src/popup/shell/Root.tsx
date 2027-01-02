@@ -10,6 +10,7 @@ import {
     haveInitialEntry,
     isFullscreenDemoWindow,
     isFullscreenWindow,
+    isSidePanel,
     isSpawnedWeb3IdProofWindow,
     isSpawnedWindow,
 } from '@popup/shared/window-helpers';
@@ -85,6 +86,12 @@ function Scaling({ children }: { children: ReactElement }) {
 
             if (isFullscreenWindow) {
                 body.style.margin = '32px auto';
+                body.style.height = `max(${height}px, calc(100vh - 64px))`;
+            }
+
+            if (isSidePanel) {
+                body.style.width = '100%';
+                body.style.height = '100vh';
             }
 
             if (isFullscreenDemoWindow) {

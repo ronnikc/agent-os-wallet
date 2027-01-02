@@ -7,6 +7,7 @@ import Root from './shell/Root';
 
 import './index.scss';
 import { popupMessageHandler } from './shared/message-handler';
+import { keepNewestSidePanel } from './shared/side-panel';
 
 const container = document.getElementById('root');
 
@@ -15,6 +16,8 @@ popupMessageHandler.handleMessage(
     createMessageTypeFilter(InternalMessageType.TestPopupOpen),
     (_msg, _sender, respond) => respond(true)
 );
+
+keepNewestSidePanel();
 
 if (!container) {
     throw new Error('Expected container DOM node to be defined');

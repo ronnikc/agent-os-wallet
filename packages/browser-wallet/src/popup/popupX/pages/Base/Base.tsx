@@ -486,9 +486,6 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                                 coin: target?.coin,
                             })}
                         </Text.Capture>
-                        {target && !buys && !canMove(target, network) && (
-                            <Text.Capture>{t('moveOneWay', { network: target.name })}</Text.Capture>
-                        )}
                         {target && !buys && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
@@ -516,7 +513,7 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                         )}
                         <Card.RowDetails title={t('leaves')} value={`${usdc(move.amount)} USDC`} />
                         <Card.RowDetails
-                            title={t('moveFee', { percent: MOVE_FEE_PERCENT })}
+                            title={t('moveFee', { percent: move.fee ? MOVE_FEE_PERCENT : 0 })}
                             value={`${usdc(move.fee)} USDC`}
                         />
                         <Card.RowDetails title={t(deliveryBy(move))} value={`${usdc(move.delivery)} USDC`} />

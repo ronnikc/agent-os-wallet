@@ -578,6 +578,19 @@ test('from NEAR: one transaction registers the address, pays the service and the
     expect([canMove(base, nearMainnet), canBuy(base, nearMainnet)]).toEqual([true, true]);
 });
 
+test('the account that receives the fee on NEAR pays none, because NEAR refuses a transfer to oneself', async () => {
+    mockConfig.treasury = onNear.address;
+    const prepared = await prepareMove(nearMainnet, base, onNear.address, onBase.address, 2_000_000n);
+    expect([prepared.amount, prepared.fee]).toEqual([2_000_000n, 0n]);
+    await sendMove(onNear, prepared);
+    const move = await only(nearMainnet, onNear.address);
+    const raw = Buffer.from(move.raw, 'base64').toString('hex');
+    expect(raw).toContain(inHex(JSON.stringify({ receiver_id: move.deposit, amount: '2000000' })));
+    expect(raw.split(inHex('"receiver_id"'))).toHaveLength(2);
+    // The same account pays the fee on the other networks as everyone else.
+    expect((await toNear()).fee).toBe(10_000n);
+});
+
 test('a worse price than the owner saw, or an address that cannot be right, is never paid', async () => {
     const refused = async (change: (reply: any) => void, why: string) => {
         world.change = undefined;

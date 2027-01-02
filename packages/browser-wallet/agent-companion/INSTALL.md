@@ -7,7 +7,7 @@ A wallet for you and your AI agents, based on the Concordium Browser Wallet. It 
 1. Put this folder somewhere permanent. Chrome runs the wallet from here.
 2. Open `chrome://extensions` and turn on **Developer mode** at the top right.
 3. Select **Load unpacked** and choose the `extension` folder. The card must say **Agent OS Wallet**.
-4. Open the wallet from the puzzle icon in the toolbar. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
+4. Open the wallet from the puzzle icon in the toolbar. **Side panel** at the top keeps it open next to the page, as high as your browser window. Create a new wallet with a new recovery phrase. Do not restore your main wallet.
 5. Start on Testnet. Create a second account for the agent and fund it with only what it may spend, plus about 7.5 CCD in network fees for each payment. The wallet shows the exact fee before you pay by hand. Fees count towards the daily and lifetime limits.
 
 ## Next to Concordium's own wallet
@@ -56,7 +56,7 @@ The names keep the agents on this computer apart. They are not a lock: a program
 
 The wallet also holds USDC on Base, XDC Network, Solana and NEAR. The accounts come from your recovery phrase, and each agent has its own.
 
-1. On the overview, select one of these networks. The page opens with the Concordium account you have selected. Every account has an address of its own, and the tabs of your agents are next to it.
+1. On the overview, select one of these networks. The page opens with the Concordium account you have selected. Every account has an address of its own, and the tabs of your agents are next to it. To take a network off the overview, select **Manage Tokens** and then **Hide**.
 2. Select **Receive** and copy the address. Send only USDC, and only on that network. On Testnet, [faucet.circle.com](https://faucet.circle.com) gives free test USDC.
 3. To let an agent pay, open it with the robot icon, select **Edit limits** and choose USDC under **Add another token**. These limits are separate from the limits in CCD. Then select **Add funds**. It shows what the agent holds and the address to fill on each network.
 4. Give the agent the address of an x402 service, for example "Pay for this page with my wallet: ADDRESS". The service pays the network fee.
@@ -73,11 +73,11 @@ This works between Base, XDC Network and Solana, and between their test networks
 
 It usually arrives in less than a minute. You can close the wallet meanwhile. If a move to Base or XDC Network is still not there after half an hour, open USDC on that network and select **Deliver it myself**. That needs a little of the coin of that network. Your agents cannot move USDC.
 
-Moves from Base or Solana to NEAR work the same way, with real money only and at most 20 USDC at once for now. This version cannot move USDC back from NEAR yet. There you can only send it to other NEAR addresses. Circle does not deliver to or from NEAR, so NEAR Intents does it. It holds your USDC while it is on its way, usually for less than a minute. If it cannot deliver it, it sends it back to the account it came from, less the network costs. If that takes more than half an hour, the wallet shows a link where you can follow it.
+Moves between NEAR and Base or Solana work the same way, with real money only and at most 20 USDC at once for now. Circle does not deliver to or from NEAR, so NEAR Intents does it. It holds your USDC while it is on its way, usually for less than a minute. If it cannot deliver it, it sends it back to the account it came from, less the network costs. If that takes more than half an hour, the wallet shows a link where you can follow it.
 
 ## Get coins for network fees
 
-Every network takes its fee in its own coin: ETH on Base, XDC on XDC Network, SOL on Solana and NEAR on NEAR. You can buy a little ETH, SOL or NEAR with USDC that you have on Base or Solana.
+Every network takes its fee in its own coin: ETH on Base, XDC on XDC Network, SOL on Solana and NEAR on NEAR. You can buy a little ETH, SOL or NEAR with USDC that you have on Base, Solana or NEAR.
 
 1. Open USDC on the network you want to pay from and select **Fee coins**. You need a little of the coin of that network to start. So ETH on Base or SOL is enough to get the others.
 2. Choose the coin and enter 1 to 5 USDC. One is enough for many payments.
@@ -111,4 +111,6 @@ Two deliveries by the wallet itself, one on Base Sepolia and one on XDC Apothem,
 
 Four moves of real USDC, from Base to XDC Network and Solana and from both back to Base, arrived with exactly the amount that the wallet had shown.
 
-Not tested yet: moves of real USDC to NEAR, buying coins for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with real USDC on Base, arrived with more than the least that the wallet had shown.
+
+Not tested yet: moves of real USDC from NEAR, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.

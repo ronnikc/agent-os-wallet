@@ -66,7 +66,8 @@ export const manifestPlugin = ({ manifestTemplate, popupHtmlFile }: Configuratio
         const replaceManifestPlaceholders = (metafile: esbuild.Metafile) =>
             manifestTemplate
                 .replace(/"entryPoint!(.+)"/g, (_, p1) => `"${findOutFileSafe(metafile, p1)}"`)
-                .replace('popupHtmlFile!', popupHtmlFile);
+                .replace('popupHtmlFile!', popupHtmlFile)
+                .replace('sidePanelHtmlFile!', `${popupHtmlFile}#sidepanel`);
 
         build.onEnd(async (res) => {
             const startTime = Date.now();

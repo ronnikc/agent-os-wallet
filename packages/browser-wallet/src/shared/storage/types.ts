@@ -46,6 +46,7 @@ export enum ChromeStorageKey {
     SiteAccounts = 'siteAccounts',
     Log = 'log',
     PreferredWallet = 'preferredWallet',
+    HiddenUsdc = 'hiddenUsdc',
 }
 
 export enum Theme {

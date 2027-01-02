@@ -352,7 +352,8 @@ export async function prepareMove(
         throw new NetworkError(
             `${buys ? 'This' : 'Moving'} needs a little ${source.coin} on ${source.name} for the network fee.`
         );
-    const fee = feeOf(amount);
+    // NEAR refuses a transfer to oneself, so the account that receives the fee there pays none.
+    const fee = source.kind === 'near' && from === treasuryOnNear ? 0n : feeOf(amount);
     const burn = amount - fee;
     if (buys || viaIntents(source, target)) {
         const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;

@@ -1,4 +1,4 @@
-import React, { ChangeEventHandler, ReactNode } from 'react';
+import React, { ChangeEventHandler, ReactElement, ReactNode } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
 import Img from '@popup/shared/Img';
@@ -78,15 +78,27 @@ function TokenListItem({
     );
 }
 
-function TokenListItemHide({ thumbnail, symbol, className, onClick }: TokenListItemProps) {
+type TokenListItemHideProps = Omit<TokenListItemProps, 'thumbnail'> & {
+    thumbnail?: string | ReactElement;
+    /** Lines below the name, such as the network and the balance. */
+    notes?: string[];
+    /** What the button says, if not that the token is hidden. */
+    action?: string;
+};
+function TokenListItemHide({ thumbnail, symbol, notes, action, className, onClick }: TokenListItemHideProps) {
     const { t } = useTranslation('x', { keyPrefix: 'sharedX.tokenList' });
     return (
         <div className={clsx('token-list-x__item', className)}>
             <div className="token-icon">
-                <Img src={thumbnail} alt={symbol} withDefaults />
+                {typeof thumbnail === 'object' ? thumbnail : <Img src={thumbnail} alt={symbol} withDefaults />}
             </div>
-            <Text.Label>{symbol}</Text.Label>
-            <Button.Text label={t('hideToken')} onClick={onClick} />
+            <div className="token-title">
+                <Text.Label>{symbol}</Text.Label>
+                {notes?.map((note) => (
+                    <Text.Capture key={note}>{note}</Text.Capture>
+                ))}
+            </div>
+            <Button.Text label={action ?? t('hideToken')} onClick={onClick} />
         </div>
     );
 }

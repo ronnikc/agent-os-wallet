@@ -20,6 +20,7 @@ const t = {
     validationIsPrimedForSuspension: 'Your validation is primed for suspension',
     validatorSuspended: 'Your validator has been suspended',
     plt: 'PLT',
+    hidden: 'USDC you have hidden here: {{networks}}',
     testMoney: 'Test money',
     unavailable: 'No answer',
     fees: '{{amount}} {{coin}} for fees',
