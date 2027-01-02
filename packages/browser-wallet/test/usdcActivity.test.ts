@@ -2,7 +2,7 @@ import { AccountTransactionType } from '@concordium/web-sdk';
 import { BrowserWalletTransaction } from '@popup/shared/utils/transaction-history-types';
 import { Payment, paymentsOf } from '@popup/popupX/pages/Base/payments';
 import { isUsdc, mergeEntries } from '@popup/popupX/pages/TransactionLog/util';
-import { base, Move, xdc } from '../src/shared/usdc';
+import { base, Move, swapOf, UsdcNetwork, xdc } from '../src/shared/usdc';
 
 jest.mock('@popup/shell/i18n', () => ({ t: (key: string) => key }));
 
@@ -90,4 +90,42 @@ test('a move shows what arrived, and until then the least that was promised', ()
     expect(line(base, { got: '997326' }).amount).toBe('+0.997326 USDC');
     expect(line(xdc, { buys: true, least: '400000000000000' }).other).toBe('buyGets 0.0004 ETH Base');
     expect(line(xdc, { buys: true, least: '1', got: '500000000000000' }).other).toBe('buyGot 0.0005 ETH Base');
+});
+
+test('a swap is one line on the page of each token, with its own amount', () => {
+    const own = `0x${'1'.repeat(40)}`;
+    const bitcoin = swapOf(base) as UsdcNetwork;
+    const t = ((key: string, o?: Record<string, string>) => [key, ...Object.values(o ?? {})].join(' ')) as never;
+    const swap = {
+        source: base.id,
+        target: base.id,
+        from: own,
+        to: own,
+        hash: '0xout',
+        arrival: '0xin',
+        deposit: '0xservice',
+        amount: '2000000',
+        fee: '10000',
+        least: '4000',
+        got: '4100',
+        gets: bitcoin.token,
+        time: 5,
+        status: 'arrived',
+        later: { hash: '0xfee', status: 'done' },
+    } as Move;
+    const lines = (network: UsdcNetwork, move: Move) =>
+        paymentsOf(t, network, own, { moves: [move], transfers: [], found: [] }, () => undefined).map(
+            (p) => `${p.title} | ${p.other} | ${p.amount} | ${p.hash} | ${p.out}`
+        );
+    expect(lines(base, swap)).toEqual(['swapped | buyGot 0.000041 cbBTC Base | −2.00 USDC | 0xout | true']);
+    expect(lines(bitcoin, swap)).toEqual(['swapped | swapPair USDC cbBTC | +0.000041 cbBTC | 0xin | false']);
+    const back = { ...swap, sells: bitcoin.token, gets: undefined, amount: '4000', fee: '20', least: '1900000' };
+    const sentBack = { ...back, got: undefined, arrival: undefined, later: undefined, status: 'returned' } as Move;
+    // Nothing was paid for it, so the fee stayed in the account.
+    expect(lines(bitcoin, sentBack)).toEqual([
+        'moveReturned | buyGets 1.90 USDC Base | −0.0000398 cbBTC | 0xout | true',
+    ]);
+    expect(lines(base, { ...back, got: '1950000' } as Move)).toEqual([
+        'swapped | swapPair cbBTC USDC | +1.95 USDC | 0xin | false',
+    ]);
 });

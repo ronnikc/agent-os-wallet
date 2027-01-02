@@ -53,9 +53,9 @@ const t = {
     moveTo: 'Account of {{name}}',
     moveFinal: 'A move cannot be undone. You can close the wallet while it is on its way.',
     moveBack:
-        'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. Then there is no fee for this wallet.',
+        'If NEAR Intents cannot deliver it, it sends your {{symbol}} back to this account on {{network}}, less the network costs. Then there is no fee for this wallet.',
     moveBackFee:
-        'If NEAR Intents cannot deliver it, it sends your USDC back to this account on {{network}}, less the network costs. The fee of this wallet is paid together with the move and does not come back.',
+        'If NEAR Intents cannot deliver it, it sends your {{symbol}} back to this account on {{network}}, less the network costs. The fee of this wallet is paid together with the move and does not come back.',
     buy: 'Fee coins',
     buyWhere: 'Buy coins for network fees',
     buyNote:
@@ -74,6 +74,24 @@ const t = {
     buyLate: 'Your {{coin}} on {{network}} is late',
     buyElsewhere:
         'You can buy {{coin}} with USDC that you have on another network. Open USDC there and select Fee coins.',
+    swap: 'Swap',
+    swapWhere: 'Swap {{from}} for {{to}}',
+    swapNote:
+        'The {{to}} arrives in this account on {{network}}, usually within a minute. NEAR Intents exchanges it, and holds your {{from}} while it is on its way. The fee of this wallet is {{percent}}%.',
+    swapMost: 'You can swap {{least}} to {{most}} {{symbol}} at once for now.',
+    swapMostWorth: 'You can swap as much as is worth {{least}} to {{most}} USDC at once for now.',
+    swapAdds: 'The wallet adds {{to}} to your tokens, so that you see it on the overview.',
+    swapAgent: 'Your agent cannot use this token. You can swap it back to USDC.',
+    swapRate: 'Price with every cost, at worst',
+    swapRateValue: '1 {{symbol}} = {{amount}} USDC',
+    swapDelivery: 'Exchange by NEAR Intents, at most',
+    swapTo: 'Your account',
+    swapConfirm: 'Swap {{amount}}',
+    swapStarted: 'Swap started',
+    swapping: 'Swapping',
+    swapped: 'Swapped',
+    swapPair: '{{from}} for {{to}}',
+    swapLate: 'Your swap of {{from}} for {{to}} is late',
     moveReturned: 'Not delivered, sent back',
     moveConfirm: 'Move {{amount}} USDC to {{network}}',
     moveStarted: 'Move started',
@@ -88,9 +106,9 @@ const t = {
     moveLateIntents: 'takes longer than usual',
     stuckTitle: 'USDC to {{network}} is late',
     stuckNote:
-        'NEAR Intents has {{amount}} USDC of this move. It delivers it, or sends it back to the account it came from. You can follow it there, and its help can find the move with this address: {{deposit}}',
+        'NEAR Intents has {{amount}} of this. It delivers it, or sends it back to the account it came from. You can follow it there, and its help can find the move with this address: {{deposit}}',
     stuckTrouble:
-        'NEAR Intents says that it could not finish this. It has {{amount}} USDC. Its help can find the move with this address: {{deposit}}',
+        'NEAR Intents says that it could not finish this. It has {{amount}}. Its help can find the move with this address: {{deposit}}',
     stuckLink: 'Follow it at NEAR Intents',
     lateTitle: 'USDC from {{network}} is late',
     lateNote:

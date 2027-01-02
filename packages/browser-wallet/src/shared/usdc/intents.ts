@@ -8,8 +8,10 @@ import { fromBase58, isKeyAddress, isSolanaAddress, signMessage, toBase58, trans
 import * as evm from './evm';
 import { serviceKey, treasuryOnNear } from './intentsConfig';
 import * as near from './near';
-import { Account, Balance, NetworkError, rpc, SentTransfer, Signed, USDC_DECIMALS, UsdcNetwork } from './network';
+import { Account, Balance, NetworkError, rpc, SentTransfer, Signed, unitOf, UsdcNetwork } from './network';
+import { usdcNetworkOf } from './networks';
 import * as onSolana from './solana';
+import { knownTokens, sameToken, withToken } from './tokens';
 
 /**
  * Circle's own service does not reach NEAR. NEAR Intents does: the USDC goes to an address that is made for this one
@@ -29,6 +31,18 @@ const coins: Record<string, string | undefined> = {
     'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'nep141:sol.omft.near',
     'near:mainnet': 'nep141:wrap.near',
 };
+/** The token that USDC can be swapped for on each network, and back. Not every token the service lists has a price. */
+type Swap = { asset: string; symbol: string; stable?: boolean; onlyBack?: boolean };
+const swaps: Record<string, Swap | undefined> = {
+    'eip155:8453': { asset: 'nep141:base-0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf.omft.near', symbol: 'cbBTC' },
+    'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': {
+        asset: 'nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near',
+        symbol: 'USDT',
+        stable: true,
+    },
+    // Nobody sells USDT here for less than about 200 USDC.
+    'near:mainnet': { asset: 'nep141:usdt.tether-token.near', symbol: 'USDT', stable: true, onlyBack: true },
+};
 /** The most that can move at once, in whole USDC, and the most that can buy coins. */
 export const LARGEST_BY_INTENTS = 20n;
 export const LARGEST_PURCHASE = 5n;
@@ -40,7 +54,21 @@ export const viaIntents = (from: UsdcNetwork, to: UsdcNetwork) =>
 /** Whether USDC on one network can buy the coin for fees of a network, also of the same one. */
 export const canBuy = (from: UsdcNetwork, to: UsdcNetwork) => leavesFrom(from) && !!coins[to.id];
 
+const swapToken = (network: UsdcNetwork) =>
+    knownTokens(network).find(({ symbol }) => symbol === swaps[network.id]?.symbol);
+/** The other side of a swap: the network with the token for USDC, and with USDC for the token. */
+export function swapOf(network: UsdcNetwork): UsdcNetwork | undefined {
+    const token = swapToken(network);
+    if (!token || !leavesFrom(network)) return undefined;
+    if (!network.token) return swaps[network.id]?.onlyBack ? undefined : withToken(network, token);
+    return sameToken(network.token, token) ? usdcNetworkOf(network.id) : undefined;
+}
+/** Whether what this view of a network holds is worth a dollar each: USDC itself, or USDT. */
+export const isStable = ({ id, token }: UsdcNetwork) => !token || !!swaps[id]?.stable;
+export const isSwap = ({ source, target }: Pick<Order, 'source' | 'target'>) => !!(source.token || target.token);
+
 export type Order = {
+    /** If a network has a token in the place of USDC, that token is swapped. */
     source: UsdcNetwork;
     target: UsdcNetwork;
     from: string;
@@ -77,19 +105,23 @@ const termsOfOffer = ['amountIn', 'amountInFormatted', 'amountInUsd', 'minAmount
 const REFUND_AFTER = 60 * 60000;
 // The service watches the address for three days.
 const LEAST_WATCH = 24 * 3600000;
-/** A purchase that gives less than this part of its value is refused. */
+/** A purchase or a swap that gives less than this part of its value is refused. */
 const LEAST_WORTH = 0.9;
 type Quote = Record<string, string | number | undefined>;
 /** An offer. The signature covers what was asked, so nobody on the way can change the address or the recipient. */
-async function askPrice({ source, target, from, to, amount, buys }: Order, dry: boolean) {
-    const slippage = buys ? coinTolerance : tolerance;
+async function askPrice(order: Order, dry: boolean) {
+    const { source, target, from, to, amount, buys } = order;
+    const swapped = isSwap(order);
+    const steady = !buys && isStable(source) && isStable(target);
+    const slippage = steady ? tolerance : coinTolerance;
+    const assetOn = ({ id, token }: UsdcNetwork) => (token ? swaps[id]?.asset : assets[id]);
     const request = {
         dry,
         swapType: 'EXACT_INPUT',
         slippageTolerance: dry ? slippage.shown : slippage.signed,
-        originAsset: assets[source.id],
+        originAsset: assetOn(source),
         depositType: 'ORIGIN_CHAIN',
-        destinationAsset: (buys ? coins : assets)[target.id],
+        destinationAsset: buys ? coins[target.id] : assetOn(target),
         amount: amount.toString(),
         refundTo: from,
         refundType: 'ORIGIN_CHAIN',
@@ -125,16 +157,25 @@ async function askPrice({ source, target, from, to, amount, buys }: Order, dry: 
     if (!/^[0-9]{1,30}$/.test(least) || quote.amountIn !== request.amount) throw none;
     // The help of the service asks for this if something goes wrong.
     const proof = JSON.stringify({ request, quote, signature, timestamp });
-    if (!buys) {
+    if (!buys && !swapped) {
         if (BigInt(least) > amount) throw none;
-        return { least: BigInt(least), worth: BigInt(least), quote, proof };
+        return { least: BigInt(least), worth: BigInt(least), value: amount, quote, proof };
     }
-    // What the least that arrives is worth, in millionths of a dollar like USDC.
-    const worth = Math.floor((Number(quote.amountOutUsd) * 1e6 * Number(least)) / Number(quote.amountOut));
-    if (!(worth > 0 && worth < Number(amount) * 1.1) || least === '0') throw none;
-    if (worth < Number(amount) * LEAST_WORTH)
-        throw new NetworkError('The price is bad at the moment. Nothing was sent. Try again later.');
-    return { least: BigInt(least), worth: BigInt(worth), quote, proof };
+    // What leaves, and the least that arrives, in millionths of a dollar like USDC. For USDC and USDT the word of the
+    // service does not count.
+    const value = isStable(source) ? Number(amount) : Math.floor(Number(quote.amountInUsd) * 1e6);
+    const worth =
+        !buys && isStable(target)
+            ? Number(least)
+            : Math.floor((Number(quote.amountOutUsd) * 1e6 * Number(least)) / Number(quote.amountOut));
+    if (!(value > 0 && worth > 0 && worth < value * 1.1) || least === '0') throw none;
+    if (worth < value * LEAST_WORTH)
+        throw new NetworkError(
+            swapped
+                ? 'The exchange costs more than a tenth of this. Use a larger amount, or try again later.'
+                : 'The price is bad at the moment. Nothing was sent. Try again later.'
+        );
+    return { least: BigInt(least), worth: BigInt(worth), value: BigInt(value), quote, proof };
 }
 const isAddressOn = ({ kind }: UsdcNetwork, address: unknown): address is string => {
     if (kind === 'near') return isKeyAccount(address);
@@ -171,7 +212,7 @@ const limits = { units: 100000, microLamportsPerUnit: 50000n };
 /** How to pay the service and this wallet on the first network. */
 async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<Side> {
     if (source.kind === 'near') {
-        if (!treasury || !(await near.canReceive(source, treasury)))
+        if (!treasury || (fee && !(await near.canReceive(source, treasury))))
             throw new NetworkError(`Moves from ${source.name} are not open yet.`);
         const { cost, sign } = await near.prepareDeposit(source, from);
         return {
@@ -180,7 +221,7 @@ async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<S
         };
     }
     if (source.kind === 'solana') {
-        if (!(await onSolana.canReceive(source, treasury)))
+        if (fee && !(await onSolana.canReceive(source, treasury)))
             throw new NetworkError(`Moves from ${source.name} are not open yet.`);
         if (!source.id.endsWith((await rpc<string>(source, 'getGenesisHash', [])).slice(0, 32)))
             throw new NetworkError('The server belongs to another network.');
@@ -197,11 +238,12 @@ async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<S
                     to: deposit,
                     mint: source.mint,
                     amount,
-                    decimals: USDC_DECIMALS,
+                    decimals: unitOf(source).decimals,
+                    program: source.token?.program,
                     blockhash,
                     open: true,
                     ...limits,
-                    also: { to: treasury, amount: fee },
+                    ...(fee ? { also: { to: treasury, amount: fee } } : {}),
                 });
                 const { raw, signature } = signMessage(message, account);
                 return { raw, hash: signature, nonce: lastValidBlockHeight };
@@ -247,7 +289,7 @@ async function sideOf({ source, from, amount, fee, treasury }: Order): Promise<S
                     privateKey
                 ).raw,
                 // The fee is only sent after the USDC arrived.
-                later: { ...pay(costs.nonce + 1, treasury, fee), status: 'sent' as const },
+                ...(fee ? { later: { ...pay(costs.nonce + 1, treasury, fee), status: 'sent' as const } } : {}),
             };
         },
     };
@@ -259,10 +301,11 @@ export async function prepareIntents(order: Order, { coin }: Balance) {
     const { coinFee, sign } = await sideOf(order);
     if (coin < coinFee + (source.kind === 'solana' ? onSolana.smallestBalance : 0n))
         throw new NetworkError(`There is not enough ${source.coin} on ${source.name} for the network fee.`);
-    const { least, worth } = await askPrice(order, true);
+    const { least, worth, value } = await askPrice(order, true);
     return {
         least,
         worth,
+        value,
         coinFee,
         sign: async (account: Account) => {
             const { deposit, proof } = await askDeposit(order, least);

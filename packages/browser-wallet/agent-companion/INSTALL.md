@@ -70,7 +70,7 @@ To send USDC yourself you need a little of the coin of that network for the fee,
 3. If the wallet says that the token is not on its list, compare the address with the website of whoever issues it. Anyone can create a token and give it any name.
 4. Select **Add**. The token is now on the overview of this Concordium account. Open it to receive or send it. You need a little of the coin of that network to send.
 
-**Remove** in **Manage Tokens** only takes the token off the overview. It stays in your account, and you can add it again. Agents cannot use these tokens, and they cannot be moved to another network.
+**Remove** in **Manage Tokens** only takes the token off the overview. It stays in your account, and you can add it again. Agents cannot use these tokens, and they cannot be moved to another network. Some can be [swapped for USDC](#swap).
 
 ## Move USDC to another network
 
@@ -93,6 +93,16 @@ Every network takes its fee in its own coin: ETH on Base, XDC on XDC Network, SO
 3. The wallet shows the least that arrives, what it is worth, the fee of this wallet (0.5%) and what the exchange and the network take. Confirm it.
 
 NEAR Intents does the exchange, so the same rules as for a move to NEAR apply. XDC cannot be bought this way. Your agents cannot do this.
+
+## Swap
+
+On Base you can swap USDC for cbBTC, which is Bitcoin issued by Coinbase, and on Solana for USDT, and back. On NEAR you can swap USDT for USDC. This works with real money only, and with 1 to 20 USDC at once for now.
+
+1. Open USDC or the token on the overview and select **Swap**. You need a little of the coin of that network for the fee.
+2. Enter the amount and select **Continue**. The wallet shows the least that arrives, its price and every fee. The fee of this wallet is 0.5%. On Solana the exchange also costs about 0.15 USDC each time, so swap 5 USDC or more.
+3. Confirm. It usually arrives within a minute, and you can close the wallet. The token appears on the overview by itself.
+
+NEAR Intents exchanges it and holds your money while it is on its way. If it cannot deliver, it sends the money back to the same account, less the network costs. Agents cannot swap.
 
 ## Let it pay by itself
 
@@ -124,4 +134,6 @@ One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with 
 
 Other tokens arrived with the exact amount on every test network: wrapped ETH on Base Sepolia, wrapped XDC on XDC Apothem, PYUSD on Solana Devnet and wrapped NEAR on NEAR Testnet. The code of this wallet sent them, without its screens. The screens were tested on simulated networks.
 
-Not tested yet: sending other tokens with real money, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Swaps were tested on simulated networks. For the real ones, the wallet only asked NEAR Intents for prices, and nothing was sent.
+
+Not tested yet: swaps with real money, sending other tokens with real money, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.

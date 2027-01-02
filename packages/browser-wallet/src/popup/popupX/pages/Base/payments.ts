@@ -2,6 +2,7 @@ import { TFunction } from 'react-i18next';
 import { formatTokenAmount, shortTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import {
     coinShort,
+    leaves,
     Move,
     Movement,
     SentTransfer,
@@ -25,6 +26,10 @@ const listed = (network: UsdcNetwork, amount: bigint | string) =>
     network.token
         ? `${shortTokenAmount(BigInt(amount), network.token.decimals)} ${network.token.symbol}`
         : amountOn(network, amount);
+/** An amount of USDC, or of a token that was swapped. */
+const unitAmount = (token: Move['sells'], amount: bigint | string) =>
+    `${formatTokenAmount(BigInt(amount), token?.decimals ?? USDC_DECIMALS, 2)} ${token?.symbol ?? 'USDC'}`;
+export const soldBy = (m: Move, amount: bigint | string) => unitAmount(m.sells, amount);
 export const networkName = (id: string) => usdcNetworkOf(id)?.name ?? id;
 const short = (address: string) =>
     address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
@@ -63,7 +68,7 @@ export function paymentsOf(
     // A move is one line, although it is several transactions.
     const ofMoves = moves.flatMap((m) => [m.hash, m.arrival, m.later?.hash, m.claim?.hash]);
     const moveLine = (m: Move): Payment => {
-        const out = m.source === network.id && m.from === address;
+        const out = leaves(m, network, address);
         const other = { network: networkName(out ? m.target : m.source) };
         const coinOf = usdcNetworkOf(m.target) ?? network;
         const { coin } = coinOf;
@@ -74,20 +79,27 @@ export function paymentsOf(
             returned: t('moveReturned'),
             failed: t('status.failed'),
             replaced: t('status.replaced'),
-        }[m.status];
+        };
         const bought = { sent: t('buyStarted'), delivering: t('buying', { coin }), arrived: t('bought', { coin }) };
         const amount = BigInt(m.got ?? m.least);
-        const gets = m.buys ? `${coinShort(coinOf, amount)} ${coin}` : `${usdc(amount)} USDC`;
-        const where =
-            m.buys && out ? t(m.got ? 'buyGot' : 'buyGets', { amount: gets, network: coinOf.name }) : t('ownAccount');
+        const gets = m.buys ? `${coinShort(coinOf, amount)} ${coin}` : unitAmount(m.gets, amount);
+        const pair = { from: m.sells?.symbol ?? 'USDC', to: m.gets?.symbol ?? 'USDC' };
+        const swapped = { sent: t('swapStarted'), delivering: t('swapping'), arrived: t('swapped') };
+        const isSwap = !!(m.sells || m.gets);
+        const titles: Partial<typeof title> = { ...(m.buys ? bought : {}), ...(isSwap ? swapped : {}) };
+        const where = () => {
+            if (out && (m.buys || isSwap))
+                return t(m.got ? 'buyGot' : 'buyGets', { amount: gets, network: coinOf.name });
+            return isSwap ? t('swapPair', pair) : t('ownAccount');
+        };
         return {
             key: m.hash,
             network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
             hash: m.arrival && !out ? m.arrival : m.hash,
             time: m.time,
-            title: m.buys && m.status in bought ? bought[m.status as keyof typeof bought] : title,
-            other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : where,
-            amount: out ? `−${usdc(leftWith(m))} USDC` : `+${gets}`,
+            title: titles[m.status] ?? title[m.status],
+            other: isLate(m) ? t(m.deposit ? 'moveLateIntents' : 'moveLate') : where(),
+            amount: out ? `−${soldBy(m, leftWith(m))}` : `+${gets}`,
             out,
             isMove: true,
         };
