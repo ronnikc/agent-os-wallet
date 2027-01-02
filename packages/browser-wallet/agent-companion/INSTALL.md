@@ -134,6 +134,6 @@ One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with 
 
 Other tokens arrived with the exact amount on every test network: wrapped ETH on Base Sepolia, wrapped XDC on XDC Apothem, PYUSD on Solana Devnet and wrapped NEAR on NEAR Testnet. The code of this wallet sent them, without its screens. The screens were tested on simulated networks.
 
-Swaps were tested on simulated networks. For the real ones, the wallet only asked NEAR Intents for prices, and nothing was sent.
+One swap of 1 real USDC for cbBTC on Base arrived after about half a minute. All other swaps were tested on simulated networks only.
 
-Not tested yet: swaps with real money, sending other tokens with real money, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Not tested yet: swapping cbBTC back to USDC and swaps on Solana and NEAR with real money, sending other tokens with real money, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
