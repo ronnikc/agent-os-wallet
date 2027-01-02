@@ -466,7 +466,9 @@ test('from NEAR: one transaction registers the address, pays the service and the
     world.nearKey = false;
     await expect(go()).rejects.toThrow('needs a little NEAR');
     mockConfig.treasury = '';
-    await expect(go()).rejects.toThrow('not open yet');
+    await expect(go()).rejects.toThrow('another network');
+    expect([canMove(nearMainnet, base), canBuy(nearMainnet, solana)]).toEqual([false, false]);
+    expect([canMove(base, nearMainnet), canBuy(base, nearMainnet)]).toEqual([true, true]);
 });
 
 test('a worse price than the owner saw, or an address that cannot be right, is never paid', async () => {

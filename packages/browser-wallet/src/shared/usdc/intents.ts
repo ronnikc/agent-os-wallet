@@ -6,7 +6,7 @@ import { encodeCall, parseAddress, signTransaction } from '@shared/evm/signing';
 import { isKeyAccount } from '@shared/near/wire';
 import { fromBase58, isKeyAddress, isSolanaAddress, signMessage, toBase58, transferMessage } from '@shared/solana/wire';
 import * as evm from './evm';
-import { serviceKey } from './intentsConfig';
+import { serviceKey, treasuryOnNear } from './intentsConfig';
 import * as near from './near';
 import { Account, Balance, NetworkError, rpc, SentTransfer, Signed, USDC_DECIMALS, UsdcNetwork } from './network';
 import * as onSolana from './solana';
@@ -32,11 +32,13 @@ const coins: Record<string, string | undefined> = {
 /** The most that can move at once, in whole USDC, and the most that can buy coins. */
 export const LARGEST_BY_INTENTS = 20n;
 export const LARGEST_PURCHASE = 5n;
+/** Moves from NEAR open with the address that receives the fee of this wallet. */
+const leavesFrom = ({ id, kind }: UsdcNetwork) => !!assets[id] && (kind !== 'near' || !!treasuryOnNear);
 export const viaIntents = (from: UsdcNetwork, to: UsdcNetwork) =>
-    (from.kind === 'near') !== (to.kind === 'near') && !!assets[from.id] && !!assets[to.id];
+    (from.kind === 'near') !== (to.kind === 'near') && leavesFrom(from) && !!assets[to.id];
 
 /** Whether USDC on one network can buy the coin for fees of a network, also of the same one. */
-export const canBuy = (from: UsdcNetwork, to: UsdcNetwork) => !!assets[from.id] && !!coins[to.id];
+export const canBuy = (from: UsdcNetwork, to: UsdcNetwork) => leavesFrom(from) && !!coins[to.id];
 
 export type Order = {
     source: UsdcNetwork;

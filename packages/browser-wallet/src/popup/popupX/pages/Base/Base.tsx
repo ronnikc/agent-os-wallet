@@ -486,6 +486,9 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                                 coin: target?.coin,
                             })}
                         </Text.Capture>
+                        {target && !buys && !canMove(target, network) && (
+                            <Text.Capture>{t('moveOneWay', { network: target.name })}</Text.Capture>
+                        )}
                         {target && !buys && (
                             <Text.Capture>{t('moveOn', { network: target.name, coin: target.coin })}</Text.Capture>
                         )}
