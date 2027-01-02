@@ -27,6 +27,39 @@
         }
     }
 
+    &__networks {
+        margin-bottom: rem(20px);
+
+        .text__main_regular {
+            margin-bottom: rem(8px);
+        }
+    }
+
+    &.chain-token {
+        .page__main {
+            display: flex;
+            flex-direction: column;
+            gap: rem(12px);
+        }
+
+        .token-list-x {
+            max-height: none;
+            margin-top: 0;
+        }
+
+        .chain-token__found {
+            display: flex;
+            flex-direction: column;
+            gap: rem(12px);
+            overflow-wrap: anywhere;
+
+            a {
+                color: $semantic-content-primary;
+                font-size: rem(12px);
+            }
+        }
+    }
+
     .loader-x {
         margin: rem(120px) auto 0 auto;
     }

@@ -66,6 +66,9 @@ export const signSolanaText = (text: string, key: Bytes) => `0x${hexOf(ed25519.s
 export const solanaPublicKey = (address: string) => hexOf(fromBase58(address));
 
 export const tokenProgram = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+/** The newer program for tokens, which some of them use. */
+export const newTokenProgram = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const metadataProgram = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s';
 const associatedProgram = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const systemProgram = '11111111111111111111111111111111';
 const budgetProgram = 'ComputeBudget111111111111111111111111111111';
@@ -81,8 +84,11 @@ function programAddress(program: string, ...seeds: Bytes[]) {
     throw new Error('This account does not exist.');
 }
 /** The one standard account that holds a token for an owner. */
-export const tokenAccountOf = (owner: string, mint: string) =>
-    programAddress(associatedProgram, fromBase58(owner), fromBase58(tokenProgram), fromBase58(mint));
+export const tokenAccountOf = (owner: string, mint: string, program = tokenProgram) =>
+    programAddress(associatedProgram, fromBase58(owner), fromBase58(program), fromBase58(mint));
+/** Where most tokens keep their name. */
+export const metadataOf = (mint: string) =>
+    programAddress(metadataProgram, utf8('metadata'), fromBase58(metadataProgram), fromBase58(mint));
 
 function littleEndian(value: bigint, size: number) {
     if (value < 0n || value >= 1n << BigInt(size * 8)) throw new Error('Number out of range');
@@ -136,6 +142,8 @@ export type SolanaTransfer = {
     from: string;
     to: string;
     mint: string;
+    /** The program of the token, if it is not the usual one. */
+    program?: string;
     amount: bigint;
     decimals: number;
     blockhash: string;
@@ -152,13 +160,13 @@ const budget = (units: number, microLamportsPerUnit: bigint): Instruction[] => [
     { program: budgetProgram, accounts: [], data: concat([2], littleEndian(BigInt(units), 4)) },
     { program: budgetProgram, accounts: [], data: concat([3], littleEndian(microLamportsPerUnit, 8)) },
 ];
-type TokenTransfer = Pick<SolanaTransfer, 'from' | 'to' | 'mint' | 'amount' | 'decimals'>;
+type TokenTransfer = Pick<SolanaTransfer, 'from' | 'to' | 'mint' | 'program' | 'amount' | 'decimals'>;
 const transfer = (t: TokenTransfer): Instruction => ({
-    program: tokenProgram,
+    program: t.program ?? tokenProgram,
     accounts: [
-        { address: tokenAccountOf(t.from, t.mint), writable: true },
+        { address: tokenAccountOf(t.from, t.mint, t.program), writable: true },
         { address: t.mint },
-        { address: tokenAccountOf(t.to, t.mint), writable: true },
+        { address: tokenAccountOf(t.to, t.mint, t.program), writable: true },
         { address: t.from, signer: true },
     ],
     data: concat([12], littleEndian(t.amount, 8), [t.decimals]),
@@ -169,11 +177,11 @@ export function transferMessage(t: SolanaTransfer): Bytes {
         program: associatedProgram,
         accounts: [
             { address: t.feePayer, signer: true, writable: true },
-            { address: tokenAccountOf(t.to, t.mint), writable: true },
+            { address: tokenAccountOf(t.to, t.mint, t.program), writable: true },
             { address: t.to },
             { address: t.mint },
             { address: systemProgram },
-            { address: tokenProgram },
+            { address: t.program ?? tokenProgram },
         ],
         data: new Uint8Array([1]),
     };

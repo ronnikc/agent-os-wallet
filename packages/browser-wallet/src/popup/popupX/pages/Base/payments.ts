@@ -1,11 +1,25 @@
 import { TFunction } from 'react-i18next';
 import { formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
-import { coinShort, Move, Movement, SentTransfer, USDC_DECIMALS, UsdcNetwork, usdcNetworkOf } from '@shared/usdc';
+import {
+    coinShort,
+    Move,
+    Movement,
+    SentTransfer,
+    unitOf,
+    USDC_DECIMALS,
+    UsdcNetwork,
+    usdcNetworkOf,
+} from '@shared/usdc';
 
 /** After this a move takes longer than usual. */
 const LATE = 30 * 60000;
 export const isLate = (m: Move) => m.status === 'delivering' && Date.now() - m.time > LATE;
 export const usdc = (amount: bigint | string) => formatTokenAmount(BigInt(amount), USDC_DECIMALS, 2);
+/** An amount of USDC, or of the token in its place. */
+export function amountOn(network: UsdcNetwork, amount: bigint | string) {
+    const { symbol, decimals } = unitOf(network);
+    return `${formatTokenAmount(BigInt(amount), decimals, Math.min(2, decimals))} ${symbol}`;
+}
 export const networkName = (id: string) => usdcNetworkOf(id)?.name ?? id;
 const short = (address: string) =>
     address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
@@ -85,7 +99,7 @@ export function paymentsOf(
                 time: sent.time,
                 title: t(`status.${sent.status}`),
                 other: t('toShort', { address: short(sent.to) }),
-                amount: `−${usdc(sent.amount)} USDC`,
+                amount: `−${amountOn(network, sent.amount)}`,
                 out: true,
             })),
         ...found
@@ -97,7 +111,7 @@ export function paymentsOf(
                 time,
                 title: t(out ? 'status.done' : 'received'),
                 other: t(out ? 'toShort' : 'from', { address: nameOf(other) ?? short(other) }),
-                amount: `${out ? '−' : '+'}${usdc(amount)} USDC`,
+                amount: `${out ? '−' : '+'}${amountOn(network, amount)}`,
                 out,
             })),
     ].sort((a, b) => b.time - a.time);

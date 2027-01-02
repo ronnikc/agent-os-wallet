@@ -19,6 +19,7 @@ import {
     storedCurrentNetwork,
     storedSelectedAccount,
 } from '@shared/storage/access';
+import type { AddedToken } from '@shared/usdc/tokens';
 import { reconcileSites } from '@shared/siteAccounts';
 import { GRPCTIMEOUT, mainnet, customnet } from '@shared/constants/networkConfiguration';
 import { atomWithChromeStorage } from './utils';
@@ -33,6 +34,8 @@ export const encryptedSeedPhraseAtom = atomWithChromeStorage<EncryptedData | und
 export const themeAtom = atomWithChromeStorage<Theme>(ChromeStorageKey.Theme, Theme.Light);
 /** The networks whose USDC the owner took off the overview. */
 export const hiddenUsdcAtom = atomWithChromeStorage<string[]>(ChromeStorageKey.HiddenUsdc, [], true);
+/** Tokens that the owner added to Concordium accounts on the other networks. */
+export const addedTokensAtom = atomWithChromeStorage<AddedToken[]>(ChromeStorageKey.AddedTokens, [], true);
 export const uiStyleAtom = atomWithChromeStorage<UiStyle>(ChromeStorageKey.UiStyle, UiStyle.WalletX, true);
 export const memoryStoreUpdateAtom = atomWithChromeStorage<number>(ChromeStorageKey.MemoryStoreUpdate, 0, true);
 export const hasBeenOnBoardedAtom = atomWithChromeStorage<boolean>(ChromeStorageKey.HasBeenOnboarded, false, true);

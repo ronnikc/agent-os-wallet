@@ -13,9 +13,10 @@ import Text from '@popup/popupX/shared/Text';
 import TokenList from '@popup/popupX/shared/TokenList';
 import { useAtom } from 'jotai';
 import { useUpdateAtom } from 'jotai/utils';
-import { formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
-import { hiddenUsdcAtom } from '@popup/store/settings';
-import { USDC_DECIMALS, UsdcNetwork } from '@shared/usdc';
+import { formatTokenAmount, shortTokenAmount } from '@popup/popupX/shared/utils/helpers';
+import { addedTokensAtom, hiddenUsdcAtom } from '@popup/store/settings';
+import { unitOf, UsdcNetwork } from '@shared/usdc';
+import TokenLetter from '@popup/popupX/shared/TokenLetter';
 import Usdc from '@assets/svgX/usdc.svg';
 import { removeTokenFromCurrentAccountAtom } from '@popup/store/token';
 import { useGenericToast } from '@popup/popupX/shared/utils/hooks';
@@ -28,19 +29,20 @@ function useAccountFungibleTokens(account: WalletCredential) {
     return tokens.filter((t) => !getMetadataUnique(t.metadata));
 }
 
-type UsdcRowProps = { network: UsdcNetwork; seed?: string; index?: number; hidden: boolean; onToggle: () => void };
-/** USDC on one network. Hiding it only takes it off the overview. */
-function UsdcRow({ network, seed, index, hidden, onToggle }: UsdcRowProps) {
-    const { t } = useTranslation('x', { keyPrefix: 'mangeTokens' });
+type UsdcRowProps = { network: UsdcNetwork; seed?: string; index?: number; action: string; onClick: () => void };
+/** USDC, or a token in its place, on one network. Both can only be taken off the overview. */
+function UsdcRow({ network, seed, index, action, onClick }: UsdcRowProps) {
     const { held } = useUsdcBalance(network, seed, index);
-    const balance = held && t('usdcBalance', { amount: formatTokenAmount(held.usdc, USDC_DECIMALS, 2, 2) });
+    const { symbol, decimals } = unitOf(network);
+    const short = network.token ? shortTokenAmount : (amount: bigint) => formatTokenAmount(amount, decimals, 2, 2);
+    const balance = held && `${short(held.usdc, decimals)} ${symbol}`;
     return (
         <TokenList.ItemHide
-            thumbnail={<Usdc />}
-            symbol="USDC"
+            thumbnail={network.token ? <TokenLetter symbol={symbol} /> : <Usdc />}
+            symbol={symbol}
             notes={[network.name, balance ?? '…']}
-            action={hidden ? t('show') : t('hide')}
-            onClick={onToggle}
+            action={action}
+            onClick={onClick}
         />
     );
 }
@@ -53,11 +55,23 @@ function ManageTokenList({ credential }: { credential: WalletCredential }) {
     const write = useTokenWrite(credential.address, () => toast(t('saveError')));
     const navToAddToken = () => nav(relativeRoutes.home.manageTokenList.addToken.path);
     const tokens = useAccountFungibleTokens(credential);
-    const { networks, hidden, seed, index } = useUsdcAccount(credential);
+    const { networks, hidden, tokens: added, seed, index } = useUsdcAccount(credential);
     const [, setHidden] = useAtom(hiddenUsdcAtom);
+    const [{ value: all }, setAdded] = useAtom(addedTokensAtom);
     const toggle = (id: string) =>
         setHidden(hidden.includes(id) ? hidden.filter((other) => other !== id) : [...hidden, id]);
 
+    const removeAdded = ({ id, token }: UsdcNetwork) =>
+        write(
+            JSON.stringify([id, token?.contract]),
+            () =>
+                setAdded(
+                    all.filter(
+                        (a) => a.account !== credential.address || a.network !== id || a.contract !== token?.contract
+                    )
+                ),
+            () => toast(t('removed'), token?.symbol)
+        );
     const removeToken = (contractIndex: string, id: string, name?: string) => {
         return write(
             JSON.stringify([contractIndex, id]),
@@ -80,8 +94,18 @@ function ManageTokenList({ credential }: { credential: WalletCredential }) {
                             network={network}
                             seed={seed}
                             index={index}
-                            hidden={hidden.includes(network.id)}
-                            onToggle={() => toggle(network.id)}
+                            action={t(hidden.includes(network.id) ? 'show' : 'hide')}
+                            onClick={() => toggle(network.id)}
+                        />
+                    ))}
+                    {added.map((network) => (
+                        <UsdcRow
+                            key={`${network.id} ${network.token?.contract}`}
+                            network={network}
+                            seed={seed}
+                            index={index}
+                            action={t('remove')}
+                            onClick={() => removeAdded(network)}
                         />
                     ))}
                     {tokens.map((token) => (

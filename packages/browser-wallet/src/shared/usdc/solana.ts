@@ -16,11 +16,12 @@ import {
     Account,
     Balance,
     NetworkError,
+    notEnough,
     PreparedTransfer,
     rpc,
     SentTransfer,
     SolanaNetwork,
-    USDC_DECIMALS,
+    unitOf,
 } from './network';
 
 const systemProgram = '11111111111111111111111111111111';
@@ -35,6 +36,8 @@ export const readAccounts = async (network: SolanaNetwork, addresses: string[]) 
     if (!Array.isArray(value) || value.length !== addresses.length) throw unreadable();
     return value;
 };
+const programOf = ({ token }: SolanaNetwork) => token?.program ?? tokenProgram;
+const accountOf = (network: SolanaNetwork, owner: string) => tokenAccountOf(owner, network.mint, programOf(network));
 /** What the standard token account of an owner holds, or undefined if it was never opened. */
 function heldIn(network: SolanaNetwork, owner: string, info: Info) {
     if (!info) return undefined;
@@ -42,20 +45,21 @@ function heldIn(network: SolanaNetwork, owner: string, info: Info) {
     // An account at this address that is not open yet can hold some SOL.
     if (info.owner === systemProgram && !data.length) return undefined;
     const part = (from: number, to: number) => new Uint8Array(data.subarray(from, to));
-    if (info.owner !== tokenProgram || data.length !== 165 || toBase58(part(0, 32)) !== network.mint)
-        throw unreadable();
+    // Accounts of the newer program are longer, and say behind the usual part that they are accounts.
+    const size = programOf(network) === tokenProgram ? data.length === 165 : data.length === 165 || data[165] === 2;
+    if (info.owner !== programOf(network) || !size || toBase58(part(0, 32)) !== network.mint) throw unreadable();
     // Its owner can give a token account away or lock it. Then it no longer pays this address.
     if (toBase58(part(32, 64)) !== owner || data[108] !== 1)
-        throw new NetworkError('The USDC account of this address cannot be used.');
+        throw new NetworkError(`The ${unitOf(network).symbol} account of this address cannot be used.`);
     return BigInt(`0x${Buffer.from(part(64, 72).reverse()).toString('hex')}`);
 }
 export async function getBalance(network: SolanaNetwork, address: string): Promise<Balance> {
-    const [held, wallet] = await readAccounts(network, [tokenAccountOf(address, network.mint), address]);
+    const [held, wallet] = await readAccounts(network, [accountOf(network, address), address]);
     return { usdc: heldIn(network, address, held) ?? 0n, coin: BigInt(wallet?.lamports ?? 0) };
 }
 /** Whether USDC for this address arrives. An address has no check digits, so this also finds typing mistakes. */
 export async function canReceive(network: SolanaNetwork, address: string) {
-    const [info] = await readAccounts(network, [tokenAccountOf(address, network.mint)]);
+    const [info] = await readAccounts(network, [accountOf(network, address)]);
     return heldIn(network, address, info) !== undefined;
 }
 export const newBlockhash = async (network: SolanaNetwork) =>
@@ -67,9 +71,11 @@ export const newBlockhash = async (network: SolanaNetwork) =>
 
 export const signatureFee = 5000n;
 const limits = { units: 80000, microLamportsPerUnit: 50000n };
+// The newer program does more for each transfer.
+const largerLimits = { ...limits, units: 140000 };
 // The network removes accounts that hold less than this.
 export const smallestBalance = 890880n;
-/** Everything that has to hold before the owner can confirm a transfer of USDC. */
+/** Everything that has to hold before the owner can confirm a transfer. */
 export async function prepareTransfer(
     network: SolanaNetwork,
     from: string,
@@ -83,21 +89,26 @@ export async function prepareTransfer(
     if (!network.id.endsWith((await rpc<string>(network, 'getGenesisHash', [])).slice(0, 32)))
         throw new NetworkError('The server belongs to another network.');
     const { usdc, coin } = await getBalance(network, from);
-    if (usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
-    const [info, wallet] = await readAccounts(network, [tokenAccountOf(to, network.mint), to]);
+    if (usdc < amount) throw notEnough(network);
+    const [info, wallet, own] = await readAccounts(network, [accountOf(network, to), to, accountOf(network, from)]);
     if (wallet && wallet.owner !== systemProgram) throw new NetworkError('Money sent to this address is lost.');
     const opens = heldIn(network, to, info) === undefined;
     if (coin === 0n)
         throw new NetworkError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
-    const rent = opens ? BigInt(await rpc<number>(network, 'getMinimumBalanceForRentExemption', [165])) : 0n;
-    const fee = signatureFee + (BigInt(limits.units) * limits.microLamportsPerUnit) / 1000000n + rent;
+    // Every account of a token is as long as the one of the sender.
+    const size = own ? Buffer.from(own.data[0], 'base64').length : 165;
+    const rent = opens ? BigInt(await rpc<number>(network, 'getMinimumBalanceForRentExemption', [size])) : 0n;
+    const limit = programOf(network) === tokenProgram ? limits : largerLimits;
+    const fee = signatureFee + (BigInt(limit.units) * limit.microLamportsPerUnit) / 1000000n + rent;
     if (coin < fee + smallestBalance)
         throw new NetworkError(`There is not enough ${network.coin} on ${network.name} for the network fee.`);
     const sign = async (account: Account) => {
         const { blockhash, lastValidBlockHeight } = await newBlockhash(network);
         const { mint } = network;
-        const transfer = { feePayer: from, from, to, mint, amount, decimals: USDC_DECIMALS, blockhash, open: opens };
-        const { raw, signature } = signMessage(transferMessage({ ...transfer, ...limits }), account);
+        const { decimals } = unitOf(network);
+        const token = { mint, decimals, program: programOf(network) };
+        const transfer = { feePayer: from, from, to, amount, blockhash, open: opens };
+        const { raw, signature } = signMessage(transferMessage({ ...transfer, ...token, ...limit }), account);
         return { raw, hash: signature, nonce: lastValidBlockHeight };
     };
     return { to, amount, fee, opens, sign };

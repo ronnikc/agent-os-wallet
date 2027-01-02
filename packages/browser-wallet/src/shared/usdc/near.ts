@@ -8,14 +8,15 @@ import {
     transferCall,
 } from '@shared/near/wire';
 import { fromBase58 } from '@shared/solana/wire';
-import { Account, Balance, NearNetwork, NetworkError, PreparedTransfer, rpc, SentTransfer } from './network';
+import { Account, Balance, NearNetwork, NetworkError, notEnough, PreparedTransfer, rpc, SentTransfer } from './network';
 
 type At = { finality: 'final' } | { block_id: number };
 const final: At = { finality: 'final' };
 const archive = (network: NearNetwork) => ({ ...network, rpc: network.archive, backup: undefined });
 const says = (e: unknown, text: string) => e instanceof NetworkError && e.detail.includes(text);
 
-async function view<T>(network: NearNetwork, method: string, args: object, at: At = final): Promise<T> {
+/** Ask the contract of the token. */
+export async function view<T>(network: NearNetwork, method: string, args: object, at: At = final): Promise<T> {
     const reply = await rpc<{ result?: number[]; error?: string }>(network, 'query', {
         request_type: 'call_function',
         account_id: network.contract,
@@ -23,7 +24,7 @@ async function view<T>(network: NearNetwork, method: string, args: object, at: A
         args_base64: Buffer.from(JSON.stringify(args), 'utf8').toString('base64'),
         ...at,
     });
-    if (!Array.isArray(reply.result)) throw new NetworkError('Unreadable answer.');
+    if (!Array.isArray(reply.result)) throw new NetworkError('Unreadable answer.', String(reply.error ?? ''));
     return JSON.parse(Buffer.from(reply.result).toString('utf8'));
 }
 const heldBy = async (network: NearNetwork, account: string, at: At = final) =>
@@ -41,7 +42,7 @@ export async function getBalance(network: NearNetwork, address: string): Promise
     const [usdc, coin] = await Promise.all([heldBy(network, address), coinOf(network, address)]);
     return { usdc, coin: coin ?? 0n, ...(coin === undefined ? { closed: true } : {}) };
 }
-/** USDC reaches only accounts that are registered with its contract. */
+/** A token reaches only accounts that are registered with its contract. */
 export const canReceive = async (network: NearNetwork, address: string) =>
     (await view(network, 'storage_balance_of', { account_id: address })) !== null;
 
@@ -65,10 +66,10 @@ export async function readKey(network: NearNetwork, address: string, at: At = fi
 
 const tera = 10n ** 12n;
 // What a call does not use comes back.
-const gas = { transfer: 15n * tera, register: 10n * tera, other: 15n * tera };
+const gas = { transfer: 15n * tera, anyTransfer: 30n * tera, register: 10n * tera, other: 15n * tera };
 // The network reserves at least this price for each unit.
 const lowestPrice = 10n ** 9n;
-/** The price of a unit of gas, and what it costs to register an account for USDC. */
+/** The price of a unit of gas, and what it costs to register an account for the token. */
 async function readPrices(network: NearNetwork) {
     const [{ gas_price: now }, bounds] = await Promise.all([
         rpc<{ gas_price: string }>(network, 'gas_price', [null]),
@@ -76,7 +77,7 @@ async function readPrices(network: NearNetwork) {
     ]);
     return { price: BigInt(now) > lowestPrice ? BigInt(now) : lowestPrice, storage: BigInt(bounds.min) };
 }
-/** Everything that has to hold before the owner can confirm a transfer of USDC. */
+/** Everything that has to hold before the owner can confirm a transfer. */
 export async function prepareTransfer(
     network: NearNetwork,
     from: string,
@@ -90,7 +91,7 @@ export async function prepareTransfer(
     const { chain_id: chain } = await rpc<{ chain_id: string }>(network, 'status', []);
     if (network.id !== `near:${chain}`) throw new NetworkError('The server belongs to another network.');
     const { usdc, coin } = await getBalance(network, from);
-    if (usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
+    if (usdc < amount) throw notEnough(network);
     const closed = (await coinOf(network, to)) === undefined;
     // Only an account that is named after a key opens by itself.
     if (closed && !isKeyAccount(to)) throw new NetworkError('There is no account with this name.');
@@ -99,7 +100,8 @@ export async function prepareTransfer(
         throw new NetworkError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
     const { price, storage: least } = await readPrices(network);
     const storage = registers ? least : 0n;
-    const units = gas.transfer + gas.other + (registers ? gas.register : 0n) + (closed ? gas.other : 0n);
+    const forTransfer = network.token ? gas.anyTransfer : gas.transfer;
+    const units = forTransfer + gas.other + (registers ? gas.register : 0n) + (closed ? gas.other : 0n);
     const fee = units * price + storage + 2n;
     if (coin < fee)
         throw new NetworkError(`There is not enough ${network.coin} on ${network.name} for the network fee.`);
@@ -118,7 +120,7 @@ export async function prepareTransfer(
         return {
             ...transaction(network.contract, nonce, [
                 ...(registers ? [register] : []),
-                transferCall(to, amount, gas.transfer),
+                transferCall(to, amount, forTransfer),
             ]),
             nonce,
             // The smallest amount is enough to open the account, so that it can pay with USDC from then on.

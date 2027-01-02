@@ -1,8 +1,20 @@
 import type { TokenDomain } from '@shared/evm/signing';
 
-/** USDC on Base, XDC, Solana and NEAR. Only Circle's own contracts are used, and no other token is accepted. */
+/** USDC on Base, XDC, Solana and NEAR. Agents pay only with it, and only Circle's own contracts are used. */
 export type UsdcAsset = 'base:USDC' | 'xdc:USDC' | 'sol:USDC' | 'near:USDC';
+/** Another token on one of the networks. The owner added it, and agents cannot use it. */
+export type Token = {
+    /** Its contract, or its mint on Solana. */
+    contract: string;
+    symbol: string;
+    name: string;
+    decimals: number;
+    /** The program on Solana, if it is not the usual one for tokens. */
+    program?: string;
+};
 type Common = {
+    /** Set by `withToken`. The address of the token then takes the place of USDC. */
+    token?: Token;
     /** The name in limits. The policy of the companion uses the same names. */
     asset: UsdcAsset;
     /** The name of the network in x402 and in limits (CAIP-2). */
@@ -42,9 +54,12 @@ export type NearNetwork = Common & {
 };
 export type UsdcNetwork = EvmNetwork | SolanaNetwork | NearNetwork;
 export const USDC_DECIMALS = 6;
+/** What is counted on this network: USDC, or the token that was put in its place. */
+export const unitOf = ({ token }: Pick<UsdcNetwork, 'token'>) => token ?? { symbol: 'USDC', decimals: USDC_DECIMALS };
 
 /** `coin` is what network fees are paid in. */
 export type Balance = {
+    /** Or what the account holds of the token in its place. */
     usdc: bigint;
     coin: bigint;
     /** On NEAR an account can hold USDC before it exists. It cannot pay yet. */
@@ -74,6 +89,8 @@ export type PreparedTransfer = {
 export type SentTransfer = Signed & {
     /** `raw` is the signed transaction. Sending it again can never pay twice. */
     network: string;
+    /** If it is not USDC. */
+    token?: Token;
     from: string;
     to: string;
     amount: string;
@@ -87,6 +104,8 @@ export class NetworkError extends Error {
         super(message);
     }
 }
+export const notEnough = (network: UsdcNetwork) =>
+    new NetworkError(`There is not enough ${unitOf(network).symbol} in this account.`);
 type Reply<T> = { result?: T; error?: { message?: string } };
 async function ask<T>(url: string, method: string, params: unknown): Promise<Reply<T>> {
     const response = await fetch(url, {

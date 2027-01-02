@@ -1,7 +1,7 @@
 import { tokenAccountOf } from '@shared/solana/wire';
 import { EvmNetwork, NearNetwork, NetworkError, rpc, SolanaNetwork, UsdcNetwork } from './network';
 
-/** USDC that arrived or left. `id` also tells two payments in one transaction apart. */
+/** USDC, or the token in its place, that arrived or left. `id` also tells two payments in one transaction apart. */
 export type Movement = {
     id: string;
     hash: string;
@@ -95,7 +95,7 @@ type Read = { blockTime: number | null; meta: { err: unknown; preTokenBalances: 
 async function onSolana(network: SolanaNetwork, owner: string, known: Known): Promise<Known> {
     const options = { commitment: 'finalized' };
     const all = await rpc<{ signature: string; err: unknown }[]>(network, 'getSignaturesForAddress', [
-        tokenAccountOf(owner, network.mint),
+        tokenAccountOf(owner, network.mint, network.token?.program),
         { ...options, limit: searched },
     ]);
     const list = [...known.list];
@@ -177,7 +177,7 @@ async function onNear(network: NearNetwork, owner: string): Promise<Known> {
 }
 
 const read = async (): Promise<Record<string, Known>> => (await chrome.storage.local.get(storage))[storage] ?? {};
-const key = (network: UsdcNetwork, owner: string) => `${network.id}:${owner}`;
+const key = ({ id, token }: UsdcNetwork, owner: string) => `${id}:${owner}${token ? `:${token.contract}` : ''}`;
 export const loadHistory = async (network: UsdcNetwork, owner: string) =>
     (await read())[key(network, owner)]?.list ?? [];
 /** Search for payments since the last time. Public servers only search a few days back. */

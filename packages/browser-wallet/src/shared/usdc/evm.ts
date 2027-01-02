@@ -1,5 +1,5 @@
 import { encodeCall, parseAddress, signTransaction } from '@shared/evm/signing';
-import { Account, Balance, EvmNetwork, NetworkError, PreparedTransfer, rpc, SentTransfer } from './network';
+import { Account, Balance, EvmNetwork, NetworkError, notEnough, PreparedTransfer, rpc, SentTransfer } from './network';
 
 const gasOracle = '0x420000000000000000000000000000000000000F';
 export const signedSize = 250n;
@@ -62,7 +62,7 @@ export async function requireNetwork(network: EvmNetwork) {
         throw new NetworkError('The server belongs to another network.');
 }
 
-/** Everything that has to hold before the owner can confirm a transfer of USDC. */
+/** Everything that has to hold before the owner can confirm a transfer. */
 export async function prepareTransfer(
     network: EvmNetwork,
     from: string,
@@ -77,12 +77,18 @@ export async function prepareTransfer(
     if (amount <= 0n) throw new NetworkError('Enter an amount.');
     await requireNetwork(network);
     const { usdc, coin } = await getBalance(network, from);
-    if (usdc < amount) throw new NetworkError('There is not enough USDC in this account.');
+    if (usdc < amount) throw notEnough(network);
     const data = encodeCall('transfer(address,uint256)', to, amount);
     const { nonce, tip, maxFeePerGas, layerOne } = await readCosts(network, from, signedSize);
     if (coin === 0n)
         throw new NetworkError(`Sending needs a little ${network.coin} on ${network.name} for the network fee.`);
-    const used = number(await rpc(network, 'eth_estimateGas', [{ from, to: network.usdc.contract, data }]));
+    const transaction = { from, to: network.usdc.contract, data };
+    if (network.token) {
+        // Some tokens say no with an answer, and the transaction still goes through.
+        const answer = await rpc<string>(network, 'eth_call', [transaction, 'latest']);
+        if (answer !== '0x' && number(answer) !== 1n) throw new NetworkError('This token refuses the transfer.');
+    }
+    const used = number(await rpc(network, 'eth_estimateGas', [transaction]));
     const gas = (used * 12n) / 10n;
     const fee = gas * maxFeePerGas + layerOne;
     if (coin < fee)
