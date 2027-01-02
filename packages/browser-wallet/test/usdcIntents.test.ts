@@ -510,6 +510,28 @@ test('if it is late, the account is free again, no fee is taken, and the move st
     expect(world.sent).not.toContain(later?.raw);
 });
 
+test('the amount that arrived is kept, unless it cannot be right', async () => {
+    const arrival = 'B'.repeat(44);
+    world.nearResults[arrival] = { final_execution_status: 'FINAL', status: { SuccessValue: '' } };
+    const ends = async (amountOut: unknown) => {
+        stored = {};
+        world.state = null;
+        await sendMove(onBase, await toNear());
+        world.receipts[(await only(base, onBase.address)).hash] = 1;
+        world.state = { status: 'SUCCESS', swapDetails: { nearTxHashes: [arrival], amountOut } };
+        await followMoves();
+        return only(base, onBase.address);
+    };
+    const { status, least, got } = await ends('1986252');
+    expect([status, got]).toEqual(['arrived', '1986252']);
+    // eslint-disable-next-line no-await-in-loop
+    for (const wrong of [(BigInt(least) - 1n).toString(), '1.98', 1986252, undefined]) {
+        // eslint-disable-next-line no-await-in-loop
+        const move = await ends(wrong);
+        expect([move.status, move.got]).toEqual(['arrived', undefined]);
+    }
+});
+
 test('if the payment to the service fails, nothing left the account', async () => {
     await sendMove(onBase, await toNear());
     world.receipts[(await only(base, onBase.address)).hash] = 0;
@@ -576,6 +598,19 @@ test('from NEAR: one transaction registers the address, pays the service and the
     await expect(go()).rejects.toThrow('another network');
     expect([canMove(nearMainnet, base), canBuy(nearMainnet, solana)]).toEqual([false, false]);
     expect([canMove(base, nearMainnet), canBuy(base, nearMainnet)]).toEqual([true, true]);
+});
+
+test('the account that receives the fee on NEAR pays none, because NEAR refuses a transfer to oneself', async () => {
+    mockConfig.treasury = onNear.address;
+    const prepared = await prepareMove(nearMainnet, base, onNear.address, onBase.address, 2_000_000n);
+    expect([prepared.amount, prepared.fee]).toEqual([2_000_000n, 0n]);
+    await sendMove(onNear, prepared);
+    const move = await only(nearMainnet, onNear.address);
+    const raw = Buffer.from(move.raw, 'base64').toString('hex');
+    expect(raw).toContain(inHex(JSON.stringify({ receiver_id: move.deposit, amount: '2000000' })));
+    expect(raw.split(inHex('"receiver_id"'))).toHaveLength(2);
+    // The same account pays the fee on the other networks as everyone else.
+    expect((await toNear()).fee).toBe(10_000n);
 });
 
 test('a worse price than the owner saw, or an address that cannot be right, is never paid', async () => {

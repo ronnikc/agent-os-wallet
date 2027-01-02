@@ -1,5 +1,4 @@
-import React, { ReactNode, useEffect, useMemo, useState } from 'react';
-import { useAsyncMemo } from 'wallet-common-helpers';
+import React, { ReactNode, useMemo, useState } from 'react';
 import { generatePath, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAtom, useAtomValue } from 'jotai';
@@ -37,22 +36,13 @@ import Info from '@assets/svgX/info.svg';
 import Pause from '@assets/svgX/pause.svg';
 import Close from '@assets/svgX/UiKit/Interface/circled-x-cross-close.svg';
 import Tooltip from '@popup/popupX/shared/Tooltip';
-import { usdcIndex } from '@popup/popupX/pages/AgentWallet/payers';
 import { credentialsAtom, credentialsAtomWithLoading, selectedAccountAtom } from '@popup/store/account';
-import { hasBeenSavedSeedAtom, networkConfigurationAtom } from '@popup/store/settings';
+import { hasBeenSavedSeedAtom } from '@popup/store/settings';
 import { SuspendedStatus, useSuspendedStatus } from '@popup/popupX/shared/utils/pool-status-helpers';
 import Modal from '@popup/popupX/shared/Modal';
-import { useDecryptedSeedPhrase } from '@popup/shared/utils/seed-phrase-helpers';
-import {
-    Balance as UsdcBalance,
-    coinShort,
-    deriveAccount,
-    getBalance,
-    USDC_DECIMALS,
-    UsdcNetwork,
-    usdcNetworks,
-} from '@shared/usdc';
+import { coinShort, USDC_DECIMALS, UsdcNetwork } from '@shared/usdc';
 import { tokenQuery } from '../TokenDetails/selection';
+import { useUsdcAccount, useUsdcBalance } from './useUsdc';
 
 /** Hook loading every fungible token added to the account. */
 function useAccountFungibleTokens(account: WalletCredential) {
@@ -188,40 +178,11 @@ function TokenItem({
     );
 }
 
-const USDC_REFRESH = 20000;
 /** What the selected Concordium account holds on one network. The page of this token opens with the same account. */
 type UsdcItemProps = { network: UsdcNetwork; seed?: string; index?: number; onClick: () => void };
 function UsdcItem({ network, seed, index, onClick }: UsdcItemProps) {
     const { t } = useTranslation('x', { keyPrefix: 'mainPage' });
-    const address = useMemo(
-        () => (seed && index !== undefined ? deriveAccount(network, seed, index).address : undefined),
-        [network, seed, index]
-    );
-    const [held, setHeld] = useState<UsdcBalance>();
-    const [failed, setFailed] = useState(false);
-    useEffect(() => {
-        setHeld(undefined);
-        setFailed(false);
-        if (!address) return undefined;
-        let active = true;
-        let timer: ReturnType<typeof setTimeout>;
-        const load = () =>
-            getBalance(network, address)
-                .then(
-                    (balance) => {
-                        if (active) setHeld(balance);
-                    },
-                    () => active && setFailed(true)
-                )
-                .finally(() => {
-                    if (active) timer = setTimeout(load, USDC_REFRESH);
-                });
-        load();
-        return () => {
-            active = false;
-            clearTimeout(timer);
-        };
-    }, [network, address]);
+    const { held, failed } = useUsdcBalance(network, seed, index);
     const amount = held === undefined ? undefined : formatTokenAmount(held.usdc, USDC_DECIMALS, 2, 2);
     const { coin } = network;
     const fees =
@@ -399,20 +360,8 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
     const accountInfo = useAccountInfo(credential);
     const tokens = useAccountFungibleTokens(credential);
     const isSuspended = useSuspendedStatus(accountInfo);
-    const seed = useDecryptedSeedPhrase();
-    const { genesisHash } = useAtomValue(networkConfigurationAtom);
-    const usdcOn = usdcNetworks(genesisHash);
-    const credentials = useAtomValue(credentialsAtom);
-    const own = useAsyncMemo(
-        async () => ({
-            address: credential.address,
-            index: await usdcIndex(credential.address, genesisHash, credentials),
-        }),
-        undefined,
-        [credential.address, genesisHash, credentials]
-    );
-    // Never show the money of the account that was selected before.
-    const usdcAccount = own?.address === credential.address ? own.index : undefined;
+    const usdc = useUsdcAccount(credential);
+    const hidden = usdc.networks.filter(({ id }) => usdc.hidden.includes(id));
 
     useAutoAddPlt(accountInfo);
 
@@ -449,17 +398,23 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                         balanceBase={accountInfo.accountAmount.microCcdAmount}
                         microCcdPerEur={microCcdPerEur}
                     />
-                    {usdcOn.map((network) => (
-                        <UsdcItem
-                            key={network.asset}
-                            network={network}
-                            seed={seed}
-                            index={usdcAccount}
-                            onClick={() =>
-                                nav(generatePath(absoluteRoutes.home.usdc.path, { chain: network.asset.split(':')[0] }))
-                            }
-                        />
-                    ))}
+                    {usdc.networks
+                        .filter((network) => !hidden.includes(network))
+                        .map((network) => (
+                            <UsdcItem
+                                key={network.asset}
+                                network={network}
+                                seed={usdc.seed}
+                                index={usdc.index}
+                                onClick={() =>
+                                    nav(
+                                        generatePath(absoluteRoutes.home.usdc.path, {
+                                            chain: network.asset.split(':')[0],
+                                        })
+                                    )
+                                }
+                            />
+                        ))}
                     {tokens.map((token) => (
                         <TokenItem
                             onClick={() =>
@@ -481,6 +436,11 @@ function MainPageConfirmedAccount({ credential }: MainPageConfirmedAccountProps)
                             }
                         />
                     ))}
+                    {hidden.length > 0 && (
+                        <Text.Capture className="main-page-x__hidden">
+                            {t('hidden', { networks: hidden.map(({ name }) => name).join(', ') })}
+                        </Text.Capture>
+                    )}
                     <Button.Tertiary onClick={navToManageToken} iconLeft={<Gear />} label={t('manageTokenList')} />
                 </div>
             </div>

@@ -1,7 +1,7 @@
 {
     "name": "@concordium/browser-wallet",
     "private": true,
-    "version": "0.9.2",
+    "version": "0.9.3",
     "description": "A wallet for you and your AI agents. You set the limits, the wallet keeps the keys.",
     "author": "Agent OS Protocol, based on the Concordium Browser Wallet",
     "license": "Apache-2.0",

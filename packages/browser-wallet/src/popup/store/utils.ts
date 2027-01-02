@@ -38,6 +38,7 @@ import {
     storedCustomNetwork,
     storedHasBeenSavedSeed,
     memoryStoreUpdate,
+    storedHiddenUsdc,
 } from '@shared/storage/access';
 import { ChromeStorageKey } from '@shared/storage/types';
 import { atom, PrimitiveAtom, WritableAtom } from 'jotai';
@@ -53,6 +54,7 @@ const accessorMap: Record<ChromeStorageKey, StorageAccessor<any>> = {
     [ChromeStorageKey.NetworkConfiguration]: storedCurrentNetwork,
     [ChromeStorageKey.CustomNetworkConfiguration]: storedCustomNetwork,
     [ChromeStorageKey.Theme]: storedTheme,
+    [ChromeStorageKey.HiddenUsdc]: storedHiddenUsdc,
     [ChromeStorageKey.UiStyle]: storedUiStyle,
     [ChromeStorageKey.MemoryStoreUpdate]: memoryStoreUpdate,
     [ChromeStorageKey.IdentityProviders]: useIndexedStorage(storedIdentityProviders, getGenesisHash),

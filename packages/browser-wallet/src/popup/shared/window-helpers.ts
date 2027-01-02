@@ -3,6 +3,8 @@ import { spawnedPopupUrl, web3IdProofPopupUrl } from '@shared/constants/url';
 export const isSpawnedWindow = window.location.href.includes(spawnedPopupUrl);
 export const isSpawnedWeb3IdProofWindow = window.location.href.includes(web3IdProofPopupUrl);
 export const isFullscreenWindow = window.location.hash === '#fullscreen';
+/** The wallet in the panel of Chrome next to the page. It is as high as the browser window. */
+export const isSidePanel = window.location.hash === '#sidepanel';
 export const isFullscreenDemoWindow = window.location.hash === '#fullscreen-demo';
 export const haveInitialEntry = (() => {
     const url = new URL(window.location.href);

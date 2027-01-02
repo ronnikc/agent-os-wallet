@@ -2,6 +2,25 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.3
+
+### Added
+
+-   Move USDC from NEAR to Base and Solana, and buy ETH or SOL for network fees with USDC on NEAR.
+-   **Side panel** keeps the wallet open next to the page, as high as the browser window. A window that Chrome opens from the icon is never higher than 600 pixels.
+-   **Manage Tokens** lists USDC on every network with its balance. **Hide** takes it off the overview, **Show** brings it back. The overview names what is hidden.
+
+### Changed
+
+-   **Fullscreen** uses the whole height of the browser window.
+-   The overview has a scroll bar when there is more below.
+-   A wallet that stays open asks for the passcode again after 15 minutes without a click or a key. Before, this could happen after half a minute.
+
+### Fixed
+
+-   The list of payments shows what arrived from NEAR Intents, not only the least that was promised.
+-   Chrome no longer lists an error for the wallet when a website does not load.
+
 ## 0.9.2
 
 ### Added

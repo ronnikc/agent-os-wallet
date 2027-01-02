@@ -179,6 +179,8 @@ export const storedConnectedSites = useIndexedStorage(indexedStoredConnectedSite
 export const storedCredentials = makeIndexedStorageAccessor<WalletCredential[]>('local', ChromeStorageKey.Credentials);
 export const storedSelectedAccount = makeStorageAccessor<string>('local', ChromeStorageKey.SelectedAccount);
 export const storedEncryptedSeedPhrase = makeStorageAccessor<EncryptedData>('local', ChromeStorageKey.SeedPhrase);
+/** The networks whose USDC the owner took off the overview. */
+export const storedHiddenUsdc = makeStorageAccessor<string[]>('local', ChromeStorageKey.HiddenUsdc);
 export const storedTheme = makeStorageAccessor<Theme>('local', ChromeStorageKey.Theme);
 export const storedUiStyle = makeStorageAccessor<UiStyle>('local', ChromeStorageKey.UiStyle);
 export const storedIdentityProviders = makeIndexedStorageAccessor<IdentityProvider>(

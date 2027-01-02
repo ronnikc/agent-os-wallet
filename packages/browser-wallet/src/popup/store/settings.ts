@@ -31,6 +31,8 @@ export const encryptedSeedPhraseAtom = atomWithChromeStorage<EncryptedData | und
     true
 );
 export const themeAtom = atomWithChromeStorage<Theme>(ChromeStorageKey.Theme, Theme.Light);
+/** The networks whose USDC the owner took off the overview. */
+export const hiddenUsdcAtom = atomWithChromeStorage<string[]>(ChromeStorageKey.HiddenUsdc, [], true);
 export const uiStyleAtom = atomWithChromeStorage<UiStyle>(ChromeStorageKey.UiStyle, UiStyle.WalletX, true);
 export const memoryStoreUpdateAtom = atomWithChromeStorage<number>(ChromeStorageKey.MemoryStoreUpdate, 0, true);
 export const hasBeenOnBoardedAtom = atomWithChromeStorage<boolean>(ChromeStorageKey.HasBeenOnboarded, false, true);

@@ -204,6 +204,8 @@ export type Move = Signed & {
     fee: string;
     delivery: string;
     least: string;
+    /** What arrived, if NEAR Intents said it. */
+    got?: string;
     /** USDC that bought the coin for fees of `target`. `least` counts in that coin. */
     buys?: boolean;
     time: number;
@@ -352,7 +354,8 @@ export async function prepareMove(
         throw new NetworkError(
             `${buys ? 'This' : 'Moving'} needs a little ${source.coin} on ${source.name} for the network fee.`
         );
-    const fee = feeOf(amount);
+    // NEAR refuses a transfer to oneself, so the account that receives the fee there pays none.
+    const fee = source.kind === 'near' && from === treasuryOnNear ? 0n : feeOf(amount);
     const burn = amount - fee;
     if (buys || viaIntents(source, target)) {
         const treasury = source.kind === 'near' ? treasuryOnNear : serviceOf(source).treasury;
@@ -492,7 +495,9 @@ async function findEnd(
             hashes.map((hash) => confirmArrival(target, move.to, hash).catch(() => undefined))
         );
         const arrival = seen.find(Boolean);
-        return arrival ? { status: 'arrived', arrival } : { trouble: !!state?.failed };
+        // The offer was signed for at least `least`, so a smaller number is a mistake.
+        const got = state?.got && BigInt(state.got) >= BigInt(move.least) ? state.got : undefined;
+        return arrival ? { status: 'arrived', arrival, got } : { trouble: !!state?.failed };
     }
     const found = await readMessage(source, move.hash);
     const arrival = await confirmArrival(target, move.to, found?.destinationMintTxHash ?? found?.forwardTxHash);

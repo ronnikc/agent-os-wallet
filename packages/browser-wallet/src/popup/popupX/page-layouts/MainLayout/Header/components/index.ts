@@ -1,5 +1,6 @@
 export { default as Connection } from './Connection';
 export { default as Fullscreen } from './Fullscreen';
+export { default as SidePanel } from './SidePanel';
 export { default as MenuButton } from './MenuButton';
 export { default as NavButton } from './NavButton';
 export { default as MenuTiles } from './MenuTiles';

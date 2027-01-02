@@ -55,6 +55,7 @@ export enum InternalMessageType {
     OpenPopup = 'I_OpenPopup',
     SignCIS3Message = 'I_SignCIS3Message',
     MemoryStore = 'I_MemoryStore',
+    WalletInUse = 'I_WalletInUse',
     SwitchAccount = 'I_SwitchAccount',
     AgentWallet = 'I_AgentWallet',
     AgentRelay = 'I_AgentRelay',

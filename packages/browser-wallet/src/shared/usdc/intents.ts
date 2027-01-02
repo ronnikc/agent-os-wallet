@@ -273,7 +273,7 @@ export async function prepareIntents(order: Order, { coin }: Balance) {
 
 type State = {
     status?: string;
-    swapDetails?: { destinationChainTxHashes?: { hash?: string }[]; nearTxHashes?: string[] };
+    swapDetails?: { destinationChainTxHashes?: { hash?: string }[]; nearTxHashes?: string[]; amountOut?: unknown };
 };
 /** Tell the service where to look, which makes it faster. It also finds the payment without this. */
 export const tellService = (deposit: string, hash: string) =>
@@ -291,7 +291,10 @@ export async function readState(target: UsdcNetwork, deposit: string) {
         ...(details?.destinationChainTxHashes ?? []).map((t) => t?.hash),
         ...(target.kind === 'near' ? [...(details?.nearTxHashes ?? [])].reverse() : []),
     ].filter((hash): hash is string => typeof hash === 'string' && /^[0-9a-zA-Z]{40,100}$/.test(hash));
-    return { arrived: status === 'SUCCESS', returned: status === 'REFUNDED', failed: status === 'FAILED', hashes };
+    const sent = details?.amountOut;
+    const got = typeof sent === 'string' && /^\d{1,40}$/.test(sent) ? sent : undefined;
+    const arrived = status === 'SUCCESS';
+    return { arrived, returned: status === 'REFUNDED', failed: status === 'FAILED', hashes, got };
 }
 /** Where the owner and the help of the service can look at a move. */
 export const intentsLink = (deposit: string) => `https://explorer.near-intents.org/transactions/${deposit}`;

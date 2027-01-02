@@ -78,3 +78,16 @@ test('a move is one line on each network, and a payment that is recorded twice i
     expect(lines(onXdc)).toEqual(['movedFrom Base | ownAccount | +1.938154 USDC | 0xmint']);
     expect([onBase[1].out, onXdc[0].out, onXdc[0].isMove]).toEqual([true, false, true]);
 });
+
+test('a move shows what arrived, and until then the least that was promised', () => {
+    const own = `0x${'1'.repeat(40)}`;
+    const t = ((key: string, o?: Record<string, string>) => [key, ...Object.values(o ?? {})].join(' ')) as never;
+    const ids = { source: xdc.id, target: base.id, from: own, to: own, hash: '0xa', arrival: '0xb', time: 5 };
+    const move = { ...ids, amount: '1000000', least: '990000', status: 'arrived' } as Move;
+    const line = (network: typeof base, m: Partial<Move>) =>
+        paymentsOf(t, network, own, { moves: [{ ...move, ...m }], transfers: [], found: [] }, () => undefined)[0];
+    expect(line(base, {}).amount).toBe('+0.99 USDC');
+    expect(line(base, { got: '997326' }).amount).toBe('+0.997326 USDC');
+    expect(line(xdc, { buys: true, least: '400000000000000' }).other).toBe('buyGets 0.0004 ETH Base');
+    expect(line(xdc, { buys: true, least: '1', got: '500000000000000' }).other).toBe('buyGot 0.0005 ETH Base');
+});

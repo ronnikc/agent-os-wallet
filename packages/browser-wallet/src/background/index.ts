@@ -26,6 +26,7 @@ import { getTermsAndConditionsConfig } from '@shared/utils/network-helpers';
 import { parsePayload } from '@shared/utils/payload-helpers';
 import { BackgroundSendTransactionPayload } from '@shared/utils/types';
 import { Buffer } from 'buffer/';
+import { noOp } from 'wallet-common-helpers';
 import { startMonitoringPendingStatus } from './confirmation';
 import { createCredentialFinishHandler } from './credential-finish';
 import { sendCredentialHandler } from './credential-deployment';
@@ -55,7 +56,7 @@ import {
 import agentRelayHandler from './agent-relay';
 import './usdc-moves';
 import agentWalletHandler from './agent-wallet';
-import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys } from './memory-store';
+import { createMemoryStoreHandler, memoryStoreAccess, MemoryStoreKeys, walletUsed } from './memory-store';
 
 const rpcCallNotAllowedMessage = 'RPC Call can only be performed by whitelisted sites';
 async function isWalletLocked(): Promise<boolean> {
@@ -194,7 +195,10 @@ bgMessageHandler.handleMessage(
 
 chrome.tabs.onUpdated.addListener(
     (tabId, changeInfo, tab) =>
-        tab.url?.startsWith('http') && changeInfo.status === 'complete' && executeInjectScript(tabId)
+        tab.url?.startsWith('http') &&
+        changeInfo.status === 'complete' &&
+        // Chrome refuses it on its own error pages, on the pages of its store, and if the tab was closed meanwhile.
+        executeInjectScript(tabId).catch(noOp)
 );
 
 bgMessageHandler.handleMessage(
@@ -232,6 +236,9 @@ bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.OpenP
 });
 
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.MemoryStore), createMemoryStoreHandler);
+bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.WalletInUse), ({ payload }) =>
+    walletUsed(Number(payload) || 0)
+);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.SwitchAccount), switchAccount);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentWallet), agentWalletHandler);
 bgMessageHandler.handleMessage(createMessageTypeFilter(InternalMessageType.AgentRelay), agentRelayHandler);

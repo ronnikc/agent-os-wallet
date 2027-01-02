@@ -146,7 +146,10 @@ export async function prepareDeposit(network: NearNetwork, from: string) {
             gas: gas.register,
             deposit: storage,
         };
-        const actions = [register, ...[deposit, fee].map((p) => transferCall(p.to, p.amount, gas.transfer))];
+        const actions = [
+            register,
+            ...[deposit, fee].filter((p) => p.amount > 0n).map((p) => transferCall(p.to, p.amount, gas.transfer)),
+        ];
         const to = network.contract;
         return { ...signNearTransaction({ from, to, nonce, blockHash: key.block_hash, actions }, account), nonce };
     };

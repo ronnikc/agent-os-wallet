@@ -37,7 +37,11 @@ const t = {
         toMain: 'To main page',
         back: 'Back',
     },
-    fullscreen: { fullscreen: 'Fullscreen' },
+    fullscreen: {
+        fullscreen: 'Fullscreen',
+        sidePanel: 'Side panel',
+        sidePanelTitle: 'Keep the wallet open next to the page, as high as your browser window',
+    },
 };
 
 export default t;

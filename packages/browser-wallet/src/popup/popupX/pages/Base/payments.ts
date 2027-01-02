@@ -57,8 +57,10 @@ export function paymentsOf(
             replaced: t('status.replaced'),
         }[m.status];
         const bought = { sent: t('buyStarted'), delivering: t('buying', { coin }), arrived: t('bought', { coin }) };
-        const gets = m.buys ? `${coinShort(coinOf, BigInt(m.least))} ${coin}` : `${usdc(m.least)} USDC`;
-        const where = m.buys && out ? t('buyGets', { amount: gets, network: coinOf.name }) : t('ownAccount');
+        const amount = BigInt(m.got ?? m.least);
+        const gets = m.buys ? `${coinShort(coinOf, amount)} ${coin}` : `${usdc(amount)} USDC`;
+        const where =
+            m.buys && out ? t(m.got ? 'buyGot' : 'buyGets', { amount: gets, network: coinOf.name }) : t('ownAccount');
         return {
             key: m.hash,
             network: m.arrival && !out ? network : usdcNetworkOf(m.source) ?? network,
