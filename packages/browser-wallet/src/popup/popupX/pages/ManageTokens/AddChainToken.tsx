@@ -43,20 +43,18 @@ export default function AddChainToken({ account, network, children }: Props) {
         write(
             token.contract,
             () => setAdded([...added, { ...token, network: network.id, account }]),
-            () => {
-                toast(t('updated'));
-                nav(absoluteRoutes.home.manageTokenList.path);
-            }
+            // The list shows the new token.
+            () => nav(absoluteRoutes.home.manageTokenList.path)
         );
 
     return (
         <Page className="add-token-x chain-token">
             <Page.Top heading={t('addToken')} />
             <Page.Main>
-                {children}
                 {!found && (
                     <>
-                        {known.length > 0 && (
+                        {children}
+                        {!loading && known.length > 0 && (
                             <>
                                 <Text.Main>{t('known')}</Text.Main>
                                 <TokenList>
@@ -95,7 +93,7 @@ export default function AddChainToken({ account, network, children }: Props) {
                 {found && (
                     <Card className="chain-token__found">
                         <Text.HeadingBig>{found.symbol}</Text.HeadingBig>
-                        <Text.Main>{found.name}</Text.Main>
+                        <Text.Main>{t('foundOn', { name: found.name, network: network.name })}</Text.Main>
                         <Card.RowDetails title={t('tokenAddress')} value={found.contract} />
                         {!isKnown(network, found.contract) && (
                             <Text.Capture className="chain-token__warning">{t('unknown')}</Text.Capture>

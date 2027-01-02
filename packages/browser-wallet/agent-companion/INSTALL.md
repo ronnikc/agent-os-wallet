@@ -63,6 +63,15 @@ The wallet also holds USDC on Base, XDC Network, Solana and NEAR. The accounts c
 
 To send USDC yourself you need a little of the coin of that network for the fee, such as ETH on Base. An agent does not need it. The wallet shows Mainnet or Testnet, never both, and follows the network you chose. Every USDC page says whether the money is real.
 
+## Add other tokens
+
+1. On the overview, select **Manage Tokens** and then the plus.
+2. Choose the network. Pick a token from the short list, or enter its address and select **Find token**.
+3. If the wallet says that the token is not on its list, compare the address with the website of whoever issues it. Anyone can create a token and give it any name.
+4. Select **Add**. The token is now on the overview of this Concordium account. Open it to receive or send it. You need a little of the coin of that network to send.
+
+**Remove** in **Manage Tokens** only takes the token off the overview. It stays in your account, and you can add it again. Agents cannot use these tokens, and they cannot be moved to another network.
+
 ## Move USDC to another network
 
 This works between Base, XDC Network and Solana, and between their test networks. With real money you can move at most 100 USDC at once for now. Try it on Testnet first.
@@ -111,6 +120,6 @@ Two deliveries by the wallet itself, one on Base Sepolia and one on XDC Apothem,
 
 Four moves of real USDC, from Base to XDC Network and Solana and from both back to Base, arrived with exactly the amount that the wallet had shown.
 
-One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with real USDC on Base, arrived with more than the least that the wallet had shown.
+One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with real USDC on Base, arrived with more than the least that the wallet had shown. So did one move of real USDC from NEAR to Base.
 
 Not tested yet: buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.

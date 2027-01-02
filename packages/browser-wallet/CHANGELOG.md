@@ -2,6 +2,16 @@
 
 The Agent OS Wallet is based on the Concordium Browser Wallet. Its own versions start at 0.1.0. Everything below 0.1.0 is the history of the Concordium Browser Wallet and of its Agent Wallet test build.
 
+## 0.9.4
+
+### Added
+
+-   Add any token on Base, XDC Network, Solana and NEAR: open **Manage Tokens**, select the plus and choose the network. Pick a token from the short list, or enter its address. The wallet reads the name and the decimals from the network.
+-   Added tokens show their balance on the overview. You can receive and send them, and **Activity** lists their payments. Each Concordium account has its own list.
+-   The wallet refuses copies that use the name of USDC or another token on its list, and warns about every token that is not on the list. On Solana it refuses tokens with rules that change what a transfer moves.
+
+Agents still pay only with CCD, tokens on Concordium and USDC, and **Move** works only with USDC.
+
 ## 0.9.3
 
 ### Added

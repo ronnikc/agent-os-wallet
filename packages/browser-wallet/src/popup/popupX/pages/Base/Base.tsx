@@ -446,7 +446,9 @@ function Account({ network, holders, selected, addressOn, targets, shops, buyabl
                 )}
                 {view === 'send' && prepared && (
                     <Card className="base-x__review">
-                        <Text.HeadingBig>{amountOn(network, prepared.amount)}</Text.HeadingBig>
+                        <Text.DynamicSize baseFontSize={32} baseTextLength={14} className="heading_big">
+                            {amountOn(network, prepared.amount)}
+                        </Text.DynamicSize>
                         <Card.RowDetails title={t('recipient')} value={prepared.to} />
                         <Card.RowDetails title={t('network')} value={network.name} />
                         <Card.RowDetails
@@ -614,12 +616,13 @@ export default function Base() {
     const { chain, token } = useParams();
     const { genesisHash } = useAtomValue(networkConfigurationAtom);
     const networks = usdcNetworks(genesisHash);
-    const { value: added } = useAtomValue(addedTokensAtom);
+    const { loading, value: added } = useAtomValue(addedTokensAtom);
     const seed = useDecryptedSeedPhrase();
     const current = useAtomValue(selectedAccountAtom);
     const network = [...(token ? addedTo(added, current ?? '', networks) : networks)].find(
         (n) => n.asset.split(':')[0] === chain && n.token?.contract === token
     );
+    const id = `${network?.id}:${token}:${current}`;
     const credentials = useAtomValue(credentialsAtom);
     const holders = useAsyncMemo(
         async () => {
@@ -653,12 +656,12 @@ export default function Base() {
                 })
             );
             list.push(...found.flat());
-            return { id: `${network.id}:${current}`, list, selected: list.findIndex((h) => h.index === index) };
+            return { id, list, selected: list.findIndex((h) => h.index === index) };
         },
         undefined,
         [seed, network, current, credentials]
     );
-    if (network && seed && holders?.id === `${network.id}:${current}`)
+    if (network && seed && holders?.id === id)
         return (
             <Account
                 key={holders.id}
@@ -675,8 +678,8 @@ export default function Base() {
         );
     return (
         <Page className="base-x">
-            <Page.Top heading="USDC" />
-            <Page.Main>{!network && <Text.Capture>{t('unavailable')}</Text.Capture>}</Page.Main>
+            <Page.Top heading={network ? unitOf(network).symbol : !token && 'USDC'} />
+            <Page.Main>{!network && !loading && <Text.Capture>{t('unavailable')}</Text.Capture>}</Page.Main>
         </Page>
     );
 }

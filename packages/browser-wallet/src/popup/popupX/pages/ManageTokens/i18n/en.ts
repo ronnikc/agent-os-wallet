@@ -23,6 +23,7 @@ const t = {
     tokenAddress: 'Token address',
     find: 'Find token',
     back: 'Back',
+    foundOn: '{{name}} on {{network}}',
     unknown:
         'This token is not on the short list of this wallet. Anyone can create a token and give it any name. Compare the address with the website of whoever issues it.',
     onExplorer: 'See it on the explorer',

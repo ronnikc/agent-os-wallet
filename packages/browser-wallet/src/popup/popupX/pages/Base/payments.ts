@@ -1,5 +1,5 @@
 import { TFunction } from 'react-i18next';
-import { formatTokenAmount } from '@popup/popupX/shared/utils/helpers';
+import { formatTokenAmount, shortTokenAmount } from '@popup/popupX/shared/utils/helpers';
 import {
     coinShort,
     Move,
@@ -20,6 +20,11 @@ export function amountOn(network: UsdcNetwork, amount: bigint | string) {
     const { symbol, decimals } = unitOf(network);
     return `${formatTokenAmount(BigInt(amount), decimals, Math.min(2, decimals))} ${symbol}`;
 }
+/** The same for lists, where a token with many decimals is cut after six. */
+const listed = (network: UsdcNetwork, amount: bigint | string) =>
+    network.token
+        ? `${shortTokenAmount(BigInt(amount), network.token.decimals)} ${network.token.symbol}`
+        : amountOn(network, amount);
 export const networkName = (id: string) => usdcNetworkOf(id)?.name ?? id;
 const short = (address: string) =>
     address.length > 20 ? `${address.slice(0, 8)}…${address.slice(-6)}` : address || '…';
@@ -99,7 +104,7 @@ export function paymentsOf(
                 time: sent.time,
                 title: t(`status.${sent.status}`),
                 other: t('toShort', { address: short(sent.to) }),
-                amount: `−${amountOn(network, sent.amount)}`,
+                amount: `−${listed(network, sent.amount)}`,
                 out: true,
             })),
         ...found
@@ -111,7 +116,7 @@ export function paymentsOf(
                 time,
                 title: t(out ? 'status.done' : 'received'),
                 other: t(out ? 'toShort' : 'from', { address: nameOf(other) ?? short(other) }),
-                amount: `${out ? '−' : '+'}${amountOn(network, amount)}`,
+                amount: `${out ? '−' : '+'}${listed(network, amount)}`,
                 out,
             })),
     ].sort((a, b) => b.time - a.time);
