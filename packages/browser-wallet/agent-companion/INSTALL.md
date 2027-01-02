@@ -122,4 +122,6 @@ Four moves of real USDC, from Base to XDC Network and Solana and from both back 
 
 One move of real USDC from Base to NEAR, and one purchase of NEAR for fees with real USDC on Base, arrived with more than the least that the wallet had shown. So did one move of real USDC from NEAR to Base.
 
-Not tested yet: buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
+Other tokens arrived with the exact amount on every test network: wrapped ETH on Base Sepolia, wrapped XDC on XDC Apothem, PYUSD on Solana Devnet and wrapped NEAR on NEAR Testnet. The code of this wallet sent them, without its screens. The screens were tested on simulated networks.
+
+Not tested yet: sending other tokens with real money, buying ETH or SOL for fees with real USDC, moves of real USDC between XDC Network and Solana, payments with real USDC on XDC Network, Solana and NEAR, payments with test USDC on XDC Apothem, agents on Windows, protocol-level tokens on a public network, and agents other than Claude.
